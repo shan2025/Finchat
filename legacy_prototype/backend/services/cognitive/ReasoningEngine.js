@@ -516,8 +516,47 @@ async function reason({ messages, temperature = 0.7, model = null, workload = 'c
   };
 }
 
+/**
+ * One reasoning turn over native tool calling (Sprint AD, Phase 1).
+ *
+ * No JSON envelope, so no parse, no corrective retry and no salvage: the
+ * provider returns either text (the answer) or structured tool calls. Anything
+ * else — no tool-calling provider answered, or an empty completion — THROWS,
+ * and the caller runs the turn again over the JSON protocol. A native failure
+ * must never become the user's answer.
+ *
+ * @returns {Promise<{ action, raw, provider, model, tokens, promptTokens, completionTokens, retried, fallback, protocol }>}
+ */
+async function reasonNative({ messages, tools, toolChoice = 'auto', temperature = 0.7, model = null,
+                              workload = 'chat', userId = null, agentId = null, preferProvider = null }) {
+  const { actionFromCompletion } = require('./nativeTools');
+  const result = await runInference({
+    messages, tools, toolChoice, temperature, model, workload, feature: workload,
+    preferProvider, userId, agentId
+  });
+  const action = actionFromCompletion(result);
+  if (!action) {
+    const e = new Error('native turn returned neither text nor tool calls');
+    e.code = 'EMPTY_NATIVE_TURN';
+    throw e;
+  }
+  return {
+    action,
+    raw: result.content,
+    provider: result.provider,
+    model: result.model,
+    tokens: result.tokens || 0,
+    promptTokens: result.promptTokens || 0,
+    completionTokens: result.completionTokens || 0,
+    retried: false,
+    fallback: false,
+    protocol: 'native'
+  };
+}
+
 module.exports = {
   reason,
+  reasonNative,
   parseActionResponse,
   salvageResponse,
   VALID_ACTIONS

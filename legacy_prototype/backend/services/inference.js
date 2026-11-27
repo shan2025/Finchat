@@ -78,7 +78,12 @@ const PROVIDERS = [
     rateLimited: true,
     // An explicit `model` argument names a GROQ model, so it applies here and
     // nowhere else; passing it to Gemini or DeepSeek would 400 every candidate.
-    acceptsModelOverride: true
+    acceptsModelOverride: true,
+    // Accepts OpenAI-style `tools` / `tool_choice` and answers with `tool_calls`.
+    // A request carrying tools is only routed to providers that say so — see
+    // runInference. Gemini speaks function calling in its own native shape,
+    // which this file does not translate yet, so it has no flag.
+    toolCalling: true
   },
   {
     name: 'gemini',
@@ -114,7 +119,8 @@ const PROVIDERS = [
     style: 'openai',
     baseUrl: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/v1/chat/completions',
     models: (process.env.DEEPSEEK_MODELS || 'deepseek-chat')
-      .split(',').map(s => s.trim()).filter(Boolean)
+      .split(',').map(s => s.trim()).filter(Boolean),
+    toolCalling: true
   },
   {
     // Mistral — free tier, ~1B tokens/month at roughly one request per second.
@@ -127,7 +133,8 @@ const PROVIDERS = [
     style: 'openai',
     baseUrl: process.env.MISTRAL_BASE_URL || 'https://api.mistral.ai/v1/chat/completions',
     models: (process.env.MISTRAL_MODELS || 'mistral-small-latest')
-      .split(',').map(s => s.trim()).filter(Boolean)
+      .split(',').map(s => s.trim()).filter(Boolean),
+    toolCalling: true
   },
   {
     // Cerebras — the biggest free daily budget on the bench (1M tokens/day) and
@@ -138,7 +145,8 @@ const PROVIDERS = [
     style: 'openai',
     baseUrl: process.env.CEREBRAS_BASE_URL || 'https://api.cerebras.ai/v1/chat/completions',
     models: (process.env.CEREBRAS_MODELS || 'llama-3.3-70b')
-      .split(',').map(s => s.trim()).filter(Boolean)
+      .split(',').map(s => s.trim()).filter(Boolean),
+    toolCalling: true
   },
   {
     // OpenRouter — one key, many models. Useful mostly as a BYOK option for a
@@ -147,7 +155,8 @@ const PROVIDERS = [
     style: 'openai',
     baseUrl: process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1/chat/completions',
     models: (process.env.OPENROUTER_MODELS || 'meta-llama/llama-3.3-70b-instruct:free')
-      .split(',').map(s => s.trim()).filter(Boolean)
+      .split(',').map(s => s.trim()).filter(Boolean),
+    toolCalling: true
   },
   // Ollama — a model running on the operator's OWN machine, reached through its
   // OpenAI-compatible /v1 endpoint so it needs no new call path.
@@ -441,7 +450,12 @@ function mergeAdjacentTurns(messages) {
   const out = [];
   for (const m of messages) {
     const prev = out[out.length - 1];
-    if (prev && m && prev.role === m.role && (m.role === 'user' || m.role === 'assistant')) {
+    // An assistant turn that called tools is answered by the `tool` messages
+    // that follow it, matched on its tool_calls ids. Folding it into a
+    // neighbour would drop those ids and orphan every result.
+    const carriesCalls = (x) => x && Array.isArray(x.tool_calls) && x.tool_calls.length > 0;
+    if (prev && m && prev.role === m.role && (m.role === 'user' || m.role === 'assistant') &&
+        !carriesCalls(prev) && !carriesCalls(m)) {
       const merged = (typeof prev.content === 'string' && typeof m.content === 'string')
         ? `${prev.content}\n\n${m.content}`
         : [...toParts(prev.content), ...toParts(m.content)];
@@ -451,6 +465,26 @@ function mergeAdjacentTurns(messages) {
     out.push(m);
   }
   return out;
+}
+
+/**
+ * The tool calls in an OpenAI-shaped assistant message, as
+ * [{ id, name, arguments }]. `arguments` is parsed when it is valid JSON and
+ * left as the raw string when it is not, so the caller can report the bad
+ * input to the model instead of this layer guessing at it.
+ */
+function _toolCallsFrom(message) {
+  const calls = message && Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  return calls
+    .filter(c => c && c.function && c.function.name)
+    .map((c, i) => {
+      const raw = c.function.arguments;
+      let args = raw;
+      if (typeof raw === 'string') {
+        try { args = raw.trim() ? JSON.parse(raw) : {}; } catch { args = raw; }
+      }
+      return { id: c.id || `call_${i}`, name: c.function.name, arguments: args == null ? {} : args };
+    });
 }
 
 /** Rough size of a message list, for logging and trim decisions. */
@@ -487,16 +521,21 @@ function _trimMessages(messages, maxCharsPerMessage) {
  * trim and fallback logic below is written once and reused for all of them —
  * only the base URL, key and model name differ.
  */
-async function _callChatCompletions({ baseUrl, apiKey, model, messages, temperature, jsonMode, style, timeoutMs = 45000 }) {
+async function _callChatCompletions({ baseUrl, apiKey, model, messages, temperature, jsonMode, style, timeoutMs = 45000, tools = null, toolChoice = null }) {
   if (style === 'gemini') return _callGemini({ baseUrl, apiKey, model, messages, temperature, jsonMode });
 
+  const withTools = Array.isArray(tools) && tools.length > 0;
   const response = await axios.post(
     baseUrl,
     {
       model,
       messages,
       temperature,
-      response_format: jsonMode ? { type: 'json_object' } : undefined
+      // json_object and tools are alternatives: a turn that may call a tool
+      // answers in tool_calls or in plain text, never in a JSON envelope.
+      response_format: jsonMode && !withTools ? { type: 'json_object' } : undefined,
+      tools: withTools ? tools : undefined,
+      tool_choice: withTools && toolChoice ? toolChoice : undefined
     },
     {
       headers: {
@@ -612,7 +651,7 @@ async function _callGemini({ baseUrl, apiKey, model, messages, temperature, json
 async function _runProviderChain({
   providerName, baseUrl, apiKey, credentialId, models, messages, temperature, jsonMode,
   feature, agentId, userId, startedAt, rateLimited = false, style = 'openai',
-  patient = true, timeoutMs = 45000
+  patient = true, timeoutMs = 45000, tools = null, toolChoice = null
 }) {
   const distinct = models.filter((m, i, arr) => m && arr.indexOf(m) === i);
 
@@ -674,7 +713,7 @@ async function _runProviderChain({
       try {
         const response = await _callChatCompletions({
           baseUrl, apiKey, model: gModel, messages: payload, temperature, jsonMode, style,
-          timeoutMs
+          timeoutMs, tools, toolChoice
         });
         const gUsage = response.data.usage || {};
         const cachedTokens = _cachedTokensFrom(gUsage);
@@ -688,11 +727,16 @@ async function _runProviderChain({
         });
         return {
           content: response.data.choices[0]?.message?.content || '',
+          toolCalls: _toolCallsFrom(response.data.choices[0]?.message),
           provider: providerName,
           model: gModel,
           tokens: gUsage.total_tokens || ((gUsage.prompt_tokens || 0) + (gUsage.completion_tokens || 0)),
           promptTokens: gUsage.prompt_tokens || 0,
-          completionTokens: gUsage.completion_tokens || 0
+          completionTokens: gUsage.completion_tokens || 0,
+          // Prompt tokens the provider served from its prefix cache — part of
+          // promptTokens, not in addition to it. Lets a caller tell repeated
+          // context (cheap where the provider caches) from new spend.
+          cachedTokens
         };
       } catch (err) {
         const status = err.response?.status;
@@ -815,7 +859,12 @@ async function _runProviderChain({
 async function runInference({
   messages, provider = 'groq', model, temperature = 0.7, jsonMode = false,
   byokKey, byokProvider = 'groq', feature = 'chat', workload = null,
-  agentId = null, userId = null, onlyProvider = null, preferProvider = null
+  agentId = null, userId = null, onlyProvider = null, preferProvider = null,
+  // OpenAI-style tool definitions. When present, only providers flagged
+  // `toolCalling` are tried, and the result carries `toolCalls`. A caller that
+  // needs an answer regardless (ReasoningEngine) falls back to its JSON
+  // protocol when no tool-calling provider answers.
+  tools = null, toolChoice = null
 }) {
   const _startedAt = Date.now();
   // Once, here, so every provider below — chat-completions, Gemini and Ollama
@@ -870,6 +919,10 @@ async function runInference({
   // vision model. If none is configured, the caller gets a failure it can be
   // honest about.
   if (effectiveWorkload === 'vision') route = route.filter(cfg => cfg.visionModels);
+  // Same reasoning for tool calls: a provider that ignores `tools` answers in
+  // prose about calling a tool, which reads as a finished answer. Hard filter.
+  const withTools = Array.isArray(tools) && tools.length > 0;
+  if (withTools) route = route.filter(cfg => cfg.toolCalling);
   // Move the user's role-assigned provider to the front so their chosen key
   // serves this work; everything else keeps its order as fallback.
   //
@@ -953,7 +1006,9 @@ async function runInference({
         startedAt: _startedAt,
         rateLimited: !!cfg.rateLimited,
         patient,
-        timeoutMs: cfg.timeoutMs
+        timeoutMs: cfg.timeoutMs,
+        tools: withTools ? tools : null,
+        toolChoice: withTools ? toolChoice : null
       });
       if (result) return result;
     }
@@ -985,6 +1040,12 @@ async function runInference({
   // service has its own Ollama step that speaks the native `images` field.
   if (effectiveWorkload === 'vision') {
     throw new Error('No vision-capable provider available (route: vision)');
+  }
+  // The legacy local path below speaks Ollama's native API without tools.
+  if (withTools) {
+    const e = new Error(`No tool-calling provider answered (tried: ${attempted.join(', ') || 'none configured'}).`);
+    e.code = 'NO_TOOL_PROVIDER';
+    throw e;
   }
   // With OLLAMA_ENABLED the local daemon is a first-class provider and has
   // already had its turn in the loop above, with the retry, trimming and
@@ -1126,5 +1187,7 @@ async function probeProviders({ live = false, vision = false } = {}) {
 
 module.exports = {
   runInference, providerOrderFor, probeProviders, mergeAdjacentTurns,
+  toolCallsFrom: _toolCallsFrom,
+  toolCallingProviders: () => PROVIDERS.filter(p => p.toolCalling).map(p => p.name),
   WORKLOAD_ROUTES, WORKLOAD_MODEL_HINTS, IMPATIENT_WORKLOADS
 };

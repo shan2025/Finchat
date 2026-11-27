@@ -1,6 +1,6 @@
 # Sprint AD — Harness-grade agent runtime
 
-**Status:** Phase 0 built (2026-11-27); Phases 1–7 planned
+**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in: over three runs each, native passes 46/48 against JSON's 47.3 on average and spends 12% fewer new tokens but 31% more in total. Two open items before it becomes the default (see Phase 1). Phases 2–7 planned
 **Written:** 2026-11-27, against `d7876b8`
 
 ---
@@ -159,6 +159,99 @@ New `services/cognitive/protocol/`:
   back to the model as a tool error it can correct.
 - **Gate:** Phase 1 ships only if offline pass rate ≥ the Phase 0 baseline and
   median tokens per task are no worse than +10%.
+
+**Built 2026-11-27, opt-in (`NATIVE_TOOL_CALLING=on`). Gate not yet passed.**
+
+What exists: `tools`/`tool_choice`/`toolCalls` in `inference.js`, with requests
+routed only to providers flagged `toolCalling` (Groq, DeepSeek, Mistral, Cerebras,
+OpenRouter; not Gemini or Ollama). `nativeTools.js` builds definitions from
+`inputSchema` and turns completions into actions. `ContextBuilder` has a
+`protocol: 'native'` mode that sends results as `tool` messages in their trust
+blocks, with a citation reminder after each group. `reasonNative` in
+`ReasoningEngine`. The loop runs up to 4 calls per turn in parallel and falls
+back to JSON for any turn that fails. `schemaCheck.js` checks native arguments.
+Tests: `test/native-tool-calling.test.js`. Measure with `node evals/run.js --native`.
+
+| Run | Pass | Median tokens |
+|---|---|---|
+| Baseline (JSON) | 46/48 | 6,193 |
+| Native, full definitions | 44/48 | 12,286 |
+| Native, short-form definitions + citation reminder | 44/48 | 7,841 (+27%) |
+| Native, + action lists as enums | **46/48** | 8,196 (+32%) |
+
+Quality now matches the baseline. The two failures are `rasha-no-resume`
+(fails in the baseline too) and `nova-papers`, where the model rejected the
+fixture's impossible `9999.xxxxx` arXiv ids as spoofed data. That fixture now
+uses `papers.example.org` links and a catch-all with no results.
+
+What fixed Rasha: twelve tools list their actions in the `action` parameter's
+description as `a | b | c (default x)`, and the short form dropped that
+description. `nativeTools.listedValues` turns the list into an `enum` in both
+forms.
+
+**What still fails: tokens, +32% median.** Two sources:
+1. **Definitions are re-sent every turn.** Plato sees every tool, so his
+   short-form definitions are still 11k characters, about +5k tokens per
+   two-turn task (`plato-search-cites` 7.3k → 12.7k).
+2. **Native agents call more tools:** 63 against 44 across the suite.
+   `feynman-debunk` makes 8 calls (+11k tokens).
+
+**Cache measured (2026-11-27, same day, both on DeepSeek).** `inference.js` now
+returns `cachedTokens`, and the eval report splits cached prefix from new tokens.
+
+| | JSON | Native | Change |
+|---|---|---|---|
+| Pass | 48/48 | 46/48 | |
+| All tokens | 311,249 | 410,342 | +32% |
+| Cached prefix | 260,845 (84%) | 365,673 (89%) | +40% |
+| **New (uncached) tokens** | **50,404** | **44,669** | **−11%** |
+| Median new tokens per task | 1,002 | 845 | −16% |
+| Tool calls | 44 | 66 | +50% |
+
+The +32% is repeated prefix (tool definitions and earlier turns), which DeepSeek
+serves from cache at a lower rate. New tokens are lower on native: no JSON schema
+to restate, no corrective retries. What the bill does depends on the provider's
+cache-hit price, so check current pricing before reading this as a saving.
+
+Two things the numbers don't settle:
+1. **Execution budgets count every token, cached or not,** so native runs reach
+   their ceilings sooner. Counting only new tokens against the ceilings would
+   change every run, JSON included: about 84% of a JSON run's tokens are cached,
+   so its budgets would become roughly five times looser in practice.
+2. **Single runs are noisy**, so each protocol was run three times.
+
+**Three runs each (2026-11-27, same code, all on DeepSeek):**
+
+| | JSON | Native |
+|---|---|---|
+| Passed per run | 48, 46, 48 | 46, 46, 46 |
+| New (uncached) tokens, all runs | 146,000 | 128,594 (−12%) |
+| Median new tokens per task | 980 | 844 (−14%) |
+| All tokens | 925,722 | 1,216,776 (+31%) |
+| Tool calls | 131 | 194 (+48%) |
+| Links to pages no tool returned | 6 | 5 |
+
+Only two tasks differ consistently:
+- `rasha-no-resume`: JSON 2/3, native 0/3. Asked to tailor her resume, native
+  Rasha asks the user to paste it instead of checking the stored copy first.
+- `aurelius-why-move`: JSON 3/3, native 1/3. Native Aurelius links the
+  CoinGecko coin page, a URL it builds from the `"source": "CoinGecko"` field
+  rather than one any tool returned.
+
+The invented-link worry does not hold up: both protocols build CoinGecko links
+(JSON did it in `aurelius-crypto` and `atlas-alert`), at about the same rate. The
+three JSON "links" on `rasha-cover-letter` are the posting URL the user gave in
+the goal, which the count can't tell from an invented one. `plato-search-outage`
+fails once on each side.
+
+**Recommendation: keep it opt-in for now.** Native spends less on new tokens and
+is otherwise at parity, but two things come first:
+1. Rasha should check the stored resume before asking for one (both protocols
+   miss this sometimes; native always does).
+2. A decision on budgets. Native's total tokens are +31%, and the ceilings count
+   cached tokens, so native runs stop sooner. Either raise native ceilings by
+   that margin or count cached tokens at a discount. It is a cost-policy
+   choice, not an engineering one.
 
 ### Phase 2 — Transcript and long runs
 

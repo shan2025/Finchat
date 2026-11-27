@@ -5,6 +5,7 @@ const {
   getToolMeta, ADVANCED_SYSTEM_TOOLS, HOST_ACCESS_TOOLS, ADMIN_AGENT_ID,
   systemToolsFor
 } = require('./ToolRegistry');
+const { checkInput } = require('./schemaCheck');
 
 // Tool implementation map — maps tool names to their execute() functions
 const TOOL_IMPLEMENTATIONS = {
@@ -165,7 +166,7 @@ async function checkRateLimit(toolName, limitPerMinute) {
  * @param {string} options.input - Input string for the tool
  * @returns {Promise<{ output: any, cached: boolean, durationMs: number, callId: string }>}
  */
-async function executeTool({ executionId, agentId, toolName, input, allowWeb = true, approvedTools = [], context = {} }) {
+async function executeTool({ executionId, agentId, toolName, input, allowWeb = true, approvedTools = [], context = {}, validate = false }) {
   const meta = getToolMeta(toolName);
   if (!meta) {
     throw new Error(`Unknown tool: "${toolName}". Available tools: ${Object.keys(TOOL_IMPLEMENTATIONS).join(', ')}`);
@@ -198,6 +199,20 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
   // Human-in-the-loop gate: irreversible tools park the execution for approval
   if (meta.requires_approval && !approvedTools.includes(toolName)) {
     throw new ApprovalRequiredError(toolName, input);
+  }
+
+  // Structured arguments (native tool calls) are checked against the tool's
+  // inputSchema. A failure comes back as the tool's result, so the model can
+  // correct the call on its next turn, and it is logged like any other call.
+  if (validate && meta.inputSchema) {
+    const problem = checkInput(meta.inputSchema, input);
+    if (problem) {
+      const callId = genId('tc');
+      const error = `Invalid input for "${toolName}": ${problem}`;
+      await logToolCall(callId, executionId, agentId, toolName, input, 'failed');
+      await logToolResult(callId, null, error, false, 0);
+      return { output: { error }, cached: false, durationMs: 0, callId };
+    }
   }
 
   const impl = TOOL_IMPLEMENTATIONS[toolName];

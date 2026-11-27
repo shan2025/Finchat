@@ -1,7 +1,8 @@
 // services/cognitive/CognitiveCore.js — Orchestrates the full cognitive loop: Context -> Reason -> Plan -> Tool -> Reflect
 const { buildContext } = require('./ContextBuilder');
-const { reason } = require('./ReasoningEngine');
+const { reason, reasonNative } = require('./ReasoningEngine');
 const { executeTool } = require('./ToolManager');
+const { toolDefinitions, MAKE_PLAN, MAX_CALLS_PER_TURN } = require('./nativeTools');
 const { plan: generatePlan } = require('./PlanningEngine');
 const { resolveStepInput } = require('./planReferences');
 const { retrieveEnrichedContext, appendToScratchpad } = require('./MemoryService');
@@ -319,6 +320,24 @@ async function _runWithinStallClock({
   let pendingApproval = null; // set when a requires_approval tool was attempted
   let hasPlanned = false;     // one plan per execution (re-plan loop guard)
 
+  // Native tool calling (Sprint AD, Phase 1) on every turn a tool-calling
+  // provider can serve; any turn it cannot is re-run over the JSON protocol.
+  //
+  // OPT-IN (NATIVE_TOOL_CALLING=on) until it clears the eval gate. Measured on
+  // 2026-11-27 against the 46/48 baseline: 46/48, but +32% median tokens —
+  // the definitions ride along on every turn, and native agents call more
+  // tools. See docs/SPRINT_AD_HARNESS.md, Phase 1.
+  // `node evals/run.js --native` measures it again.
+  //
+  // Study Mode stays on JSON: its typed blocks are a sibling field of the JSON
+  // action and have no native equivalent yet. A ReasoningEngine without
+  // reasonNative (a test double, or a rolled-back build) keeps JSON too.
+  const nativeOn = process.env.NATIVE_TOOL_CALLING === 'on' && !studyMode &&
+    typeof reasonNative === 'function';
+  const nativeTools = nativeOn ? toolDefinitions({ allowWeb, agentId: agentName, agentTools }) : null;
+  let nativeTurns = 0;
+  let jsonTurns = 0;
+
   // Standing user preferences ("explain it like I'm a child", "keep it short").
   // Loaded ONCE per execution rather than inside the retrieval bundle: unlike
   // memories and graph hops these are not goal-scoped, they cannot change
@@ -490,7 +509,7 @@ async function _runWithinStallClock({
 
       // 3c. Build context (includes memories + tool results + graph + recipes)
       const ctxStats = {};
-      const messages = buildContext({
+      const contextArgs = {
         goal,
         agentName,
         conversationHistory,
@@ -508,7 +527,7 @@ async function _runWithinStallClock({
         studyMode,
         agentTools,
         stats: ctxStats
-      });
+      };
 
       // 3c. Run reasoning turn (temperature comes from the agent's risk setting;
       //     optional per-agent model override lets specialists pick their own Groq model)
@@ -516,11 +535,32 @@ async function _runWithinStallClock({
       // userId/agentName ride along purely as attribution for inference_metrics:
       // the Knowledge Center reports tokens and latency PER USER, and an
       // unattributed row is invisible to the person who actually paid for it.
-      const result = await reason({
-        messages, temperature: agentTemperature, model: agentModel, workload,
+      const inferenceArgs = {
+        temperature: agentTemperature, model: agentModel, workload,
         preferProvider: agentProvider,
         userId, agentId: agentName
-      });
+      };
+      let result = null;
+      if (nativeOn) {
+        try {
+          result = await reasonNative({
+            ...inferenceArgs,
+            messages: buildContext({ ...contextArgs, protocol: 'native' }),
+            tools: nativeTools,
+            // The last affordable turn still declares the tools — a request
+            // whose history holds tool_calls without them is rejected by some
+            // providers — but may not use them.
+            toolChoice: lastTurn ? 'none' : 'auto'
+          });
+          nativeTurns++;
+        } catch (nativeErr) {
+          console.warn(`⚠️ CognitiveCore: native turn failed (${nativeErr.message}) — running it over the JSON protocol`);
+        }
+      }
+      if (!result) {
+        result = await reason({ ...inferenceArgs, messages: buildContext(contextArgs) });
+        jsonTurns++;
+      }
       lastProvider = result.provider || lastProvider;
       lastModel = result.model || lastModel;
 
@@ -530,6 +570,8 @@ async function _runWithinStallClock({
         action: result.action.action,
         provider: result.provider,
         model: result.model,
+        protocol: result.protocol || 'json',
+        calls: Array.isArray(result.action.calls) ? result.action.calls.map(c => c.tool) : undefined,
         retried: result.retried,
         fallback: result.fallback,
         budgetBreached: verdict.breached,
@@ -629,12 +671,27 @@ async function _runWithinStallClock({
       }
 
       if (result.action.action === 'plan') {
+        // A native make_plan call is a tool call like any other: the transcript
+        // must answer its id, and answer any calls made alongside it, or the
+        // provider rejects the next request.
+        const planCallId = result.action.planCallId || null;
+        const planTool = planCallId ? MAKE_PLAN : 'plan';
+        const planTurn = stepNumber;
+        for (const d of result.action.droppedCalls || []) {
+          accumulatedToolResults.push({
+            tool: d.tool, input: d.input, callId: d.id, turn: planTurn,
+            result: { error: 'NOT RUN: a plan was requested in the same turn, so the planner chooses the steps.' }
+          });
+        }
+
         // Re-plan guard: one plan per execution. Weaker models otherwise loop
         // "plan → plan → plan" and burn the whole budget without doing anything.
         if (hasPlanned) {
           accumulatedToolResults.push({
-            tool: 'plan',
+            tool: planTool,
             input: goal,
+            callId: planCallId,
+            turn: planTurn,
             result: { error: 'BLOCKED: you already generated and executed a plan this run. Its tool results are listed above — synthesize them and use action "respond" NOW.' }
           });
           continue;
@@ -652,6 +709,19 @@ async function _runWithinStallClock({
           plan: planResult.plan,
           stored: planResult.stored
         }, planStart);
+
+        if (planCallId) {
+          accumulatedToolResults.push({
+            tool: MAKE_PLAN, input: '', callId: planCallId, turn: planTurn,
+            result: {
+              plan: (planResult.plan.steps || []).map(s => ({ step: s.step, tool: s.tool || null, description: s.description || null })),
+              note: 'The steps were run for you; their results follow.'
+            }
+          });
+        }
+        // The steps' results form one group in the native transcript, as if the
+        // model had called them together.
+        const stepsTurn = `plan@${planTurn}`;
 
         // Results of THIS plan, keyed by the planner's own step numbers, so a
         // later step's "<URL of top article from step 1>" can be filled with the
@@ -699,7 +769,7 @@ async function _runWithinStallClock({
                 tool: step.tool, input: step.input, error: 'unresolved_plan_reference', planStep: step.step
               }, new Date());
               const skipped = { error: `SKIPPED: ${ref.note}. If this source matters, call "${step.tool}" yourself with a real URL taken from the results above.` };
-              accumulatedToolResults.push({ tool: step.tool, input: step.input, result: skipped });
+              accumulatedToolResults.push({ tool: step.tool, input: step.input, result: skipped, turn: stepsTurn });
               planStepResults.push({ planStep: step.step, tool: step.tool, input: step.input, result: skipped });
               continue;
             }
@@ -731,7 +801,7 @@ async function _runWithinStallClock({
                 cached: toolOut.cached,
                 planStep: step.step
               }, toolStart);
-              accumulatedToolResults.push({ tool: step.tool, input: step.input, result: toolOut.output });
+              accumulatedToolResults.push({ tool: step.tool, input: step.input, result: toolOut.output, turn: stepsTurn });
               planStepResults.push({ planStep: step.step, tool: step.tool, input: step.input, result: toolOut.output });
             } catch (toolErr) {
               if (toolErr.name === 'ApprovalRequiredError') {
@@ -744,7 +814,7 @@ async function _runWithinStallClock({
                 error: toolErr.message,
                 planStep: step.step
               }, toolStart);
-              accumulatedToolResults.push({ tool: step.tool, input: step.input, result: { error: toolErr.message } });
+              accumulatedToolResults.push({ tool: step.tool, input: step.input, result: { error: toolErr.message }, turn: stepsTurn });
             }
             await updateState(execId, STATES.RUNNING);
             if (pendingApproval) break;
@@ -761,98 +831,100 @@ async function _runWithinStallClock({
       }
 
       if (result.action.action === 'tool') {
-        // --- PHASE 4: Execute the tool ---
-        const toolName = result.action.tool;
-        const toolInput = result.action.input;
+        // --- PHASE 4: Execute the tool(s) ---
+        // A native turn may ask for several independent calls at once; a JSON
+        // turn asks for exactly one. Both go through the same path.
+        const calls = Array.isArray(result.action.calls)
+          ? result.action.calls
+          : [{ id: null, tool: result.action.tool, input: result.action.input }];
+        const turn = stepNumber;
+        const why = result.action.thought || null;
+        const normalise = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : JSON.stringify(v || ''));
+        let callsLeft = Math.max(0, verdict.details.toolCalls.max - verdict.details.toolCalls.used);
 
-        // Loop guard: chat-tuned models sometimes re-call the same tool over and
-        // over (burning the whole budget on "watchlist" ×5). A repeat call gets
-        // a synthetic nudge instead of a real execution.
-        const sameToolCalls = accumulatedToolResults.filter(tr => tr.tool === toolName);
-        const normalizedInput = typeof toolInput === 'string' ? toolInput.trim().toLowerCase() : JSON.stringify(toolInput || '');
-        const isDuplicate = sameToolCalls.some(tr => {
-          const prev = typeof tr.input === 'string' ? tr.input.trim().toLowerCase() : JSON.stringify(tr.input || '');
-          return prev === normalizedInput;
-        });
-        if (isDuplicate || sameToolCalls.length >= 3) {
-          accumulatedToolResults.push({
-            tool: toolName,
-            input: toolInput,
-            result: { error: `BLOCKED: you already called "${toolName}" ${sameToolCalls.length}× this run — its result is above and will not change. Use it, call a DIFFERENT tool the goal requires, or respond now.` }
-          });
-          await logPhase(execId, 'using_tool', stepNumber, {
-            tool: toolName, input: toolInput, error: 'duplicate_call_blocked'
-          }, new Date());
-          continue;
-        }
-
-        // Transition to waiting state
-        await updateState(execId, STATES.WAITING, { waitReason: WAIT_REASONS.TOOL_RESPONSE });
-
-        // Log the using_tool phase
-        const toolStart = new Date();
-        let toolOutput;
-        brainStream.toolStart({ executionId: execId, userId, tool: toolName, input: toolInput, why: result.action.thought || null, atMs: Date.now() - t0 });
-
-        try {
-          toolOutput = await executeTool({
-            executionId: execId,
-            agentId: execution.assigned_agent || 'system',
-            toolName,
-            input: toolInput,
-            allowWeb,
-            approvedTools,
-            context: toolContext
-          });
-
-          // Increment tool call usage
-          await incrementUsage(execId, { toolCalls: 1 });
-          brainStream.toolEnd({
-            executionId: execId, userId, tool: toolName, input: toolInput, why: result.action.thought || null,
-            error: toolOutput.output && toolOutput.output.error, durationMs: toolOutput.durationMs,
-            atMs: Date.now() - t0, tokensUsed: liveTokens
-          });
-
-          // Log tool phase
-          await logPhase(execId, 'using_tool', stepNumber, {
-            tool: toolName,
-            input: toolInput,
-            output: toolOutput.output,
-            cached: toolOutput.cached,
-            durationMs: toolOutput.durationMs,
-            callId: toolOutput.callId
-          }, toolStart);
-
-          // Accumulate the tool result for the next reasoning iteration
-          accumulatedToolResults.push({
-            tool: toolName,
-            input: toolInput,
-            result: toolOutput.output
-          });
-
-        } catch (toolErr) {
-          console.warn(`⚠️ CognitiveCore: Tool "${toolName}" failed: ${toolErr.message}`);
-
-          if (toolErr.name === 'ApprovalRequiredError') {
-            pendingApproval = { tool: toolErr.toolName, input: toolErr.toolInput };
+        // Every call gets an entry in the results — a native transcript must
+        // answer each tool_call id — but only the admissible ones run.
+        const answered = new Map();
+        const runnable = [];
+        for (const [idx, call] of calls.entries()) {
+          const refuse = async (message, logError) => {
+            answered.set(idx, { tool: call.tool, input: call.input, callId: call.id, turn, result: { error: message } });
+            await logPhase(execId, 'using_tool', stepNumber, { tool: call.tool, input: call.input, error: logError }, new Date());
+          };
+          if (idx >= MAX_CALLS_PER_TURN) {
+            await refuse(`NOT RUN: at most ${MAX_CALLS_PER_TURN} tool calls run per turn. Call it next turn if you still need it.`, 'per_turn_limit');
+            continue;
           }
-          brainStream.toolEnd({ executionId: execId, userId, tool: toolName, input: toolInput, why: result.action.thought || null, error: toolErr.message, atMs: Date.now() - t0, tokensUsed: liveTokens });
 
-          await logPhase(execId, 'using_tool', stepNumber, {
-            tool: toolName,
-            input: toolInput,
-            error: toolErr.message
-          }, toolStart);
-
-          accumulatedToolResults.push({
-            tool: toolName,
-            input: toolInput,
-            result: { error: toolErr.message }
-          });
+          // Loop guard: chat-tuned models sometimes re-call the same tool over
+          // and over (burning the whole budget on "watchlist" ×5). A repeat call
+          // — of an earlier turn, or of another call in this one — gets a
+          // synthetic nudge instead of a real execution.
+          const earlier = [...accumulatedToolResults, ...runnable].filter(tr => tr.tool === call.tool);
+          const isDuplicate = earlier.some(tr => normalise(tr.input) === normalise(call.input));
+          if (isDuplicate || earlier.length >= 3) {
+            await refuse(`BLOCKED: you already called "${call.tool}" ${earlier.length}× this run — its result is above and will not change. Use it, call a DIFFERENT tool the goal requires, or respond now.`, 'duplicate_call_blocked');
+            continue;
+          }
+          if (callsLeft <= 0) {
+            await refuse('NOT RUN: the tool-call budget for this answer is spent. Answer from the results you have.', 'tool_budget_spent');
+            continue;
+          }
+          callsLeft--;
+          runnable.push({ ...call, idx });
         }
 
-        // Transition back to running for the next reasoning iteration
-        await updateState(execId, STATES.RUNNING);
+        if (runnable.length) {
+          await updateState(execId, STATES.WAITING, { waitReason: WAIT_REASONS.TOOL_RESPONSE });
+          await Promise.all(runnable.map(async (call) => {
+            const toolStart = new Date();
+            brainStream.toolStart({ executionId: execId, userId, tool: call.tool, input: call.input, why, atMs: Date.now() - t0 });
+            try {
+              const toolOutput = await executeTool({
+                executionId: execId,
+                agentId: execution.assigned_agent || 'system',
+                toolName: call.tool,
+                input: call.input,
+                allowWeb,
+                approvedTools,
+                context: toolContext,
+                // Structured arguments are checked against the tool's
+                // inputSchema; free-text JSON-protocol inputs keep the
+                // tolerance the tools were written with.
+                validate: result.protocol === 'native'
+              });
+              await incrementUsage(execId, { toolCalls: 1 });
+              brainStream.toolEnd({
+                executionId: execId, userId, tool: call.tool, input: call.input, why,
+                error: toolOutput.output && toolOutput.output.error, durationMs: toolOutput.durationMs,
+                atMs: Date.now() - t0, tokensUsed: liveTokens
+              });
+              await logPhase(execId, 'using_tool', stepNumber, {
+                tool: call.tool,
+                input: call.input,
+                output: toolOutput.output,
+                cached: toolOutput.cached,
+                durationMs: toolOutput.durationMs,
+                callId: toolOutput.callId
+              }, toolStart);
+              answered.set(call.idx, { tool: call.tool, input: call.input, callId: call.id, turn, result: toolOutput.output });
+            } catch (toolErr) {
+              console.warn(`⚠️ CognitiveCore: Tool "${call.tool}" failed: ${toolErr.message}`);
+              if (toolErr.name === 'ApprovalRequiredError' && !pendingApproval) {
+                pendingApproval = { tool: toolErr.toolName, input: toolErr.toolInput };
+              }
+              brainStream.toolEnd({ executionId: execId, userId, tool: call.tool, input: call.input, why, error: toolErr.message, atMs: Date.now() - t0, tokensUsed: liveTokens });
+              await logPhase(execId, 'using_tool', stepNumber, { tool: call.tool, input: call.input, error: toolErr.message }, toolStart);
+              answered.set(call.idx, { tool: call.tool, input: call.input, callId: call.id, turn, result: { error: toolErr.message } });
+            }
+          }));
+          await updateState(execId, STATES.RUNNING);
+        }
+
+        // In the order the model asked, so the transcript reads as it happened.
+        for (let idx = 0; idx < calls.length; idx++) {
+          if (answered.has(idx)) accumulatedToolResults.push(answered.get(idx));
+        }
         if (pendingApproval) break;
         continue; // Loop back to thinking with tool results in context
       }
@@ -896,6 +968,16 @@ async function _runWithinStallClock({
       completionReason = 'error';
     }
 
+    // Which protocol each turn actually ran on — the measure of how often a
+    // native turn had to fall back (Sprint AD, Phase 6). Best-effort, like the
+    // routing stamp above.
+    if (nativeOn) {
+      query(
+        `UPDATE executions SET metrics = COALESCE(metrics, '{}'::jsonb) || $1::jsonb WHERE execution_id = $2`,
+        [JSON.stringify({ protocol: { native: nativeTurns, json: jsonTurns } }), execId]
+      ).catch(() => { /* telemetry must not fail the run */ });
+    }
+
     const completed = await completeExecution(execId, {
       result: finalResponse,
       completionReason
@@ -930,6 +1012,7 @@ async function _runWithinStallClock({
       logs,
       provider: lastProvider,
       model: lastModel,
+      protocol: { native: nativeTurns, json: jsonTurns },
       responseReadyAt,
       // Claude-style citations: the web/data sources the agent actually consulted.
       sources: extractSources(accumulatedToolResults),
