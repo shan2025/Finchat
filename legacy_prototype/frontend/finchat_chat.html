@@ -159,11 +159,18 @@
   .file-ext[data-ext="pdf"] { background:#c4443a; }
   .file-ext[data-ext="doc"], .file-ext[data-ext="docx"] { background:#2f6fd0; }
   .file-ext[data-ext="xls"], .file-ext[data-ext="xlsx"], .file-ext[data-ext="csv"] { background:#2e8b57; }
-  .file-bubble .file-name { max-width:170px; font-size:13px; }
-  .file-bubble .file-size { font-size:11px; margin-top:3px; text-transform:uppercase; }
-  .user .file-bubble { background:#2b2a26; border-color:#45433d; box-shadow:none; }
-  .user .file-bubble .file-name { color:#f5efe6; }
-  .user .file-bubble .file-size { color:#a8a196; }
+  .file-bubble, .user .file-bubble { gap:12px; padding:10px 16px 10px 10px; border-radius:14px; background:#fffaf2; border:1px solid #e6dccd;
+    box-shadow:0 1px 2px rgba(60,45,30,.06), 0 4px 14px rgba(60,45,30,.06); min-width:220px; max-width:300px !important; }
+  .file-bubble .file-name, .user .file-bubble .file-name { max-width:200px; font-size:13.5px; font-weight:600; color:#2a2621; letter-spacing:-.005em; }
+  .file-bubble .file-size, .user .file-bubble .file-size { font-size:11px; margin-top:4px; color:#8a8073; text-transform:uppercase; letter-spacing:.03em; }
+  /* Composer: the same card in miniature, so what you attach is what you send. */
+  .attach-chip.file-chip { gap:10px; padding:6px 8px 6px 6px; border-radius:12px; background:#fffaf2; border-color:#e6dccd; max-width:260px; }
+  .attach-chip.file-chip .file-ext { width:26px; height:32px; font-size:7.5px; padding-bottom:5px; border-radius:4px; }
+  .file-chip-text { min-width:0; display:flex; flex-direction:column; }
+  .file-chip-text b { font-size:12.5px; font-weight:600; color:#2a2621; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:170px; }
+  .file-chip-text small { font:500 10px var(--mono); color:#8a8073; text-transform:uppercase; margin-top:2px; }
+  .attach-chip.file-chip > button { width:20px; height:20px; border-radius:50%; justify-content:center; margin-left:4px; flex-shrink:0; }
+  .attach-chip.file-chip > button:hover { background:#f1e6d8; }
 
   /* Typing */
   .typing-bubble { padding:13px 18px; background:var(--bot-bubble); border:1px solid var(--border); border-radius:4px 18px 18px 18px; display:inline-flex; gap:10px; align-items:center; box-shadow:var(--shadow); max-width:420px; }
@@ -2274,8 +2281,9 @@
           ? `<button type="button" class="attach-open" onclick="openAttachPreview(${i})" title="Preview ${escHtml(f.name)}">
         <img src="${thumb}" alt="" style="width:26px; height:26px; border-radius:4px; object-fit:cover; display:block;">${label}
       </button>`
-          : `📄 ${label}`;
-        return `<div class="attach-chip">
+          : `<div class="file-ext" data-ext="${escHtml(extOf(f.name))}">${escHtml(extOf(f.name).slice(0, 4).toUpperCase() || 'FILE')}</div>
+        <div class="file-chip-text"><b title="${escHtml(f.name)}">${escHtml(f.name)}</b><small>${escHtml(extOf(f.name) || 'file')} · ${formatBytes(f.size)}</small></div>`;
+        return `<div class="attach-chip${thumb ? '' : ' file-chip'}">
       ${body}
       <button onclick="removeFile(${i})" title="Remove">✕</button>
     </div>`;
