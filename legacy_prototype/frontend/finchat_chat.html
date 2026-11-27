@@ -1269,6 +1269,7 @@
       // Drop the session id so the next send opens a brand-new Supabase session
       // (it will appear in Recents after the first message).
       if (typeof personaSessions === 'object' && personaSessions) delete personaSessions[activePersona];
+      syncSessionUrl();
       if (window.fcChatContext) fcChatContext.clear();
       const mi = document.getElementById('msgInput');
       if (mi) { mi.value = ''; mi.style.height = '40px'; mi.focus(); }
@@ -1602,6 +1603,7 @@
       updatePersonaBarActive();
       const mi = document.getElementById('msgInput');
       if (mi) mi.placeholder = 'Message ' + p.name + '...';
+      syncSessionUrl();
     }
 
     // Persona selector bar — one pill per entry in PERSONAS, so adding an agent
@@ -2108,6 +2110,22 @@
       showToast(`Branched — this chat carries “${name}” as context`, 'info');
     }
 
+    // Keep the address bar pointing at what is on screen. ?session= is read once
+    // on load, so if it is not rewritten when the user opens another chat, starts
+    // a new one or switches agent, a refresh reopens whatever the page was first
+    // linked to (e.g. the Daily News briefing). replaceState, not pushState, so
+    // Back still leaves the page instead of stepping through every chat.
+    function syncSessionUrl() {
+      try {
+        const url = new URL(location.href);
+        const sid = personaSessions[activePersona];
+        if (sid) url.searchParams.set('session', sid); else url.searchParams.delete('session');
+        if (activePersona !== 'plato') url.searchParams.set('persona', activePersona); else url.searchParams.delete('persona');
+        url.searchParams.delete('draft');   // one-shot prefill; must not come back on refresh
+        if (url.href !== location.href) history.replaceState(history.state, '', url);
+      } catch (e) { /* URL sync is a convenience; never break the chat over it */ }
+    }
+
     // Open a specific past conversation (from the Recent list or a ?session= deep link).
     async function openSession(sessionId, personaId) {
       const token = _session?.token;
@@ -2120,6 +2138,7 @@
         delete personaHistories[pid];       // force a clean re-render below
         switchChat(pid);
         personaSessions[pid] = sessionId;   // future sends continue THIS session
+        syncSessionUrl();
         if (window.fcChatContext) fcChatContext.set(data.contextSessions || [], pid);
         renderHistoryMessages(data.messages, pid);
         // Update active highlight in-DOM instead of re-fetching all sessions
@@ -2919,6 +2938,7 @@
             renderMessage('BOT', data.error || 'Failed to get response', errProof, errFraud, null);
           } else {
             personaSessions[activePersona] = data.sessionId;
+            syncSessionUrl();   // a brand-new chat gets its id on the first reply
             // The server's list is what the agent actually read (drops deleted chats).
             if (window.fcChatContext && Array.isArray(data.contextSessions)) fcChatContext.set(data.contextSessions);
             // New conversations appear in Recents after their first message;
