@@ -181,21 +181,44 @@ test.describe('task files', () => {
     assert.equal(s.agents.a.passRate, 0.5);
     assert.equal(s.unfixturedCalls, 1);
     assert.equal(s.medianTokens, 20);
+    assert.equal(s.totalCachedTokens, undefined, 'no cache figures in, none out');
+  });
+
+  test('summarise splits cached prefix from new tokens when the runs carry it', () => {
+    const s = summarise([
+      { agent: 'a', pass: true, tokens: 1000, cachedTokens: 800, toolCalls: [] },
+      { agent: 'a', pass: true, tokens: 3000, cachedTokens: 1000, toolCalls: [] },
+      { agent: 'a', pass: true, tokens: 2000, cachedTokens: 0, toolCalls: [] }
+    ]);
+    assert.equal(s.totalTokens, 6000);
+    assert.equal(s.totalCachedTokens, 1800);
+    assert.equal(s.medianUncachedTokens, 2000, 'uncached per task: 200, 2000, 2000');
   });
 });
 
 test.describe('harness', () => {
   // A scripted model: call the tool named in the goal, then answer with what it
   // returned. Enough to drive the real loop end to end without a provider.
-  const scripted = async ({ messages }) => {
-    const all = messages.map(m => m.content).join('\n');
-    const goal = messages[messages.length - 1].content;
+  // It speaks whichever protocol the turn asks for: tool_calls when handed
+  // `tools` (native), a JSON action otherwise.
+  const scripted = async ({ messages, tools }) => {
+    // Not the system prompt: in native mode it carries the tool-result rule,
+    // which itself mentions <tool_result>.
+    const all = messages.filter(m => m.role !== 'system').map(m => m.content || '').join('\n');
+    const goal = messages.filter(m => m.role === 'user').map(m => m.content).find(c => /use \w+|price please/.test(c)) || '';
     const wanted = (goal.match(/use (\w+)/) || [])[1];
     const answered = all.includes('<tool_result');
+    const answer = `Answer. ${answered ? (all.match(/"price":\s*([\d.]+)/) || [])[1] : ''}`;
+    const usage = { provider: 'scripted', model: 'scripted', tokens: 100, promptTokens: 80, completionTokens: 20 };
+    if (tools) {
+      return wanted && !answered
+        ? { content: '', toolCalls: [{ id: 'call_1', name: wanted, arguments: { ticker: 'AAPL' } }], ...usage }
+        : { content: answer, toolCalls: [], ...usage };
+    }
     const content = wanted && !answered
       ? JSON.stringify({ thought: 'look it up', action: 'tool', tool: wanted, input: { ticker: 'AAPL' } })
-      : JSON.stringify({ thought: 'done', action: 'respond', response: `Answer. ${answered ? (all.match(/"price":\s*([\d.]+)/) || [])[1] : ''}` });
-    return { content, provider: 'scripted', model: 'scripted', tokens: 100, promptTokens: 80, completionTokens: 20 };
+      : JSON.stringify({ thought: 'done', action: 'respond', response: answer });
+    return { content, ...usage };
   };
 
   const { agents } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'evals', 'agents.json'), 'utf8'));

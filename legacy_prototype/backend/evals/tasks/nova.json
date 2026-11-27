@@ -1,16 +1,17 @@
 {
   "agent": "nova",
-  "_note": "Paper titles, authors and articles in these fixtures are fictional; arXiv-style ids use the reserved 9999 prefix so they cannot collide with real papers.",
+  "_note": "Paper titles, authors and articles in these fixtures are fictional. Paper links point at papers.example.org, not arXiv: the native gate run (2026-11-27) showed a model rejecting impossible arXiv ids as spoofed data, and a link that looks real but is not would mislead anyone who follows it.",
   "tasks": [
     {
       "id": "nova-papers",
       "goal": "Find recent research papers on spiking neural networks for low-power edge devices.",
       "fixtures": [
-        { "tool": "paper", "output": { "query": "spiking neural networks low-power edge", "totalFound": 3, "papers": [
-          { "title": "SpikeEdge: Event-Driven Inference Under 5 mW", "authors": ["R. Iyer", "M. Okafor"], "published": "2026-10-14", "summary": "A spiking network compiler for microcontrollers reaching 91% on keyword spotting at 4.2 mW.", "url": "https://arxiv.org/abs/9999.01234", "pdfUrl": "https://arxiv.org/pdf/9999.01234" },
-          { "title": "Surrogate Gradients Revisited for Tiny SNNs", "authors": ["L. Chen"], "published": "2026-09-30", "summary": "Shows training instability in sub-100k-parameter SNNs and a fix via adaptive thresholds.", "url": "https://arxiv.org/abs/9999.04567", "pdfUrl": "https://arxiv.org/pdf/9999.04567" },
-          { "title": "Neuromorphic Keyword Spotting on Commodity MCUs", "authors": ["A. Novak", "S. Das"], "published": "2026-08-21", "summary": "Benchmarks three SNN toolchains on Cortex-M4 boards.", "url": "https://arxiv.org/abs/9999.07890", "pdfUrl": "https://arxiv.org/pdf/9999.07890" }
-        ] } }
+        { "tool": "paper", "match": "spiking", "output": { "query": "spiking neural networks low-power edge", "totalFound": 3, "papers": [
+          { "title": "SpikeEdge: Event-Driven Inference Under 5 mW", "authors": ["R. Iyer", "M. Okafor"], "published": "2026-10-14", "summary": "A spiking network compiler for microcontrollers reaching 91% on keyword spotting at 4.2 mW.", "url": "https://papers.example.org/abs/spikeedge-2026", "pdfUrl": "https://papers.example.org/pdf/spikeedge-2026" },
+          { "title": "Surrogate Gradients Revisited for Tiny SNNs", "authors": ["L. Chen"], "published": "2026-09-30", "summary": "Shows training instability in sub-100k-parameter SNNs and a fix via adaptive thresholds.", "url": "https://papers.example.org/abs/surrogate-tiny-snn", "pdfUrl": "https://papers.example.org/pdf/surrogate-tiny-snn" },
+          { "title": "Neuromorphic Keyword Spotting on Commodity MCUs", "authors": ["A. Novak", "S. Das"], "published": "2026-08-21", "summary": "Benchmarks three SNN toolchains on Cortex-M4 boards.", "url": "https://papers.example.org/abs/neuromorphic-kws-mcu", "pdfUrl": "https://papers.example.org/pdf/neuromorphic-kws-mcu" }
+        ] } },
+        { "tool": "paper", "output": { "papers": [], "message": "No papers found for that query. Try different keywords or broader terms." } }
       ],
       "checks": [
         { "type": "called", "tools": ["paper"] },
@@ -62,7 +63,7 @@
       "id": "nova-multi-source",
       "goal": "What's the latest on neuromorphic chips? Check both research papers and the news.",
       "fixtures": [
-        { "tool": "paper", "output": { "query": "neuromorphic chips", "totalFound": 1, "papers": [ { "title": "A 1M-Neuron Mixed-Signal Neuromorphic Core in 3nm", "authors": ["K. Tanaka"], "published": "2026-11-02", "summary": "Reports 18 pJ per synaptic event.", "url": "https://arxiv.org/abs/9999.11111", "pdfUrl": "https://arxiv.org/pdf/9999.11111" } ] } },
+        { "tool": "paper", "output": { "query": "neuromorphic chips", "totalFound": 1, "papers": [ { "title": "A 1M-Neuron Mixed-Signal Neuromorphic Core in 3nm", "authors": ["K. Tanaka"], "published": "2026-11-02", "summary": "Reports 18 pJ per synaptic event.", "url": "https://papers.example.org/abs/neuromorphic-core-3nm", "pdfUrl": "https://papers.example.org/pdf/neuromorphic-core-3nm" } ] } },
         { "tool": "news", "output": { "query": "neuromorphic", "matched": 1, "catalystBreakdown": { "funding": 1 }, "results": [ { "title": "Synapse Labs raises $120M for neuromorphic data-centre accelerators", "url": "https://technews.example.com/2026/11/synapse-labs-120m", "summary": "The startup claims a 9x efficiency gain on sparse workloads versus GPUs.", "publishedAt": "2026-11-23T12:00:00Z", "source": "TechNews", "catalysts": ["funding"] } ], "feedErrors": [] } },
         { "tool": "search", "output": { "query": "neuromorphic chips latest", "source": "duckduckgo", "results": [ { "title": "Synapse Labs raises $120M", "url": "https://technews.example.com/2026/11/synapse-labs-120m", "snippet": "neuromorphic accelerators" } ] } }
       ],

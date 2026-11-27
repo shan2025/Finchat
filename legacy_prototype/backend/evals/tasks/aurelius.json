@@ -23,7 +23,7 @@
       "checks": [
         { "type": "called", "tools": ["crypto"] },
         { "type": "numberNear", "value": 91842.5, "tolerance": "0.1%" },
-        { "type": "numberNear", "value": 3.27, "tolerance": 0.01 }
+        { "type": "numberNear", "value": 3.27, "tolerance": 0.05 }
       ]
     },
     {

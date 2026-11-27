@@ -11,6 +11,7 @@
 //   node evals/run.js --out evals/baseline.json
 //   node evals/run.js --min-pass-rate 0.8 exit 1 below this (for CI)
 //   node evals/run.js --rescore evals/baseline.json   re-run the checks on a saved report, no inference
+//   node evals/run.js --native            run with native tool calling switched on (NATIVE_TOOL_CALLING=on)
 //
 // Spends inference from the providers in .env. No database is touched: see harness.js.
 const fs = require('node:fs');
@@ -34,6 +35,7 @@ function parseArgs(argv) {
     else if (a === '--out') args.out = next();
     else if (a === '--min-pass-rate') args.minPassRate = Number(next());
     else if (a === '--rescore') args.rescore = next();
+    else if (a === '--native') args.native = true;
     else if (a === '--help' || a === '-h') args.help = true;
     else throw new Error(`unknown argument: ${a}`);
   }
@@ -102,10 +104,19 @@ function summarise(results) {
     medianTokens: median(v.tokens), medianToolCalls: median(v.toolCalls)
   }]));
   const passed = results.filter(r => r.pass).length;
+  // Older reports carry no cache figures; leave the cache fields out for them
+  // rather than reporting a misleading zero.
+  const withCache = results.filter(r => typeof r.cachedTokens === 'number');
+  const cache = withCache.length === results.length && results.length ? {
+    totalTokens: results.reduce((n, r) => n + r.tokens, 0),
+    totalCachedTokens: results.reduce((n, r) => n + r.cachedTokens, 0),
+    medianUncachedTokens: median(results.map(r => r.tokens - r.cachedTokens))
+  } : {};
   return {
     runs: results.length, passed,
     passRate: results.length ? +(passed / results.length).toFixed(3) : 0,
     medianTokens: median(results.map(r => r.tokens)),
+    ...cache,
     unfixturedCalls: results.reduce((n, r) => n + r.toolCalls.filter(c => c.fixture === null).length, 0),
     agents
   };
@@ -139,7 +150,7 @@ async function rescore(report, tasks) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 16).map(l => l.replace(/^\/\/ ?/, '')).join('\n'));
+    console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 17).map(l => l.replace(/^\/\/ ?/, '')).join('\n'));
     return 0;
   }
 
@@ -165,6 +176,7 @@ async function main() {
   }
   if (!tasks.length) { console.error('no tasks matched'); return 1; }
 
+  if (args.native) process.env.NATIVE_TOOL_CALLING = 'on';
   const { agents } = JSON.parse(fs.readFileSync(path.join(EVALS, 'agents.json'), 'utf8'));
   const { loadHarness } = require('./harness');
   const harness = loadHarness({ agents, live: args.live });
@@ -180,8 +192,8 @@ async function main() {
       results.push({
         id: task.id, agent: task.agent, rep, pass: verdict.pass,
         checks: verdict.results, error: run.error, completionReason: run.completionReason,
-        tokens: run.tokens, iterations: run.iterations, ms: run.ms,
-        provider: run.provider, model: run.model,
+        tokens: run.tokens, cachedTokens: run.cachedTokens, iterations: run.iterations, ms: run.ms,
+        provider: run.provider, model: run.model, protocol: run.protocol,
         // Outputs are kept so --rescore can re-run checks like `cites` later.
         toolCalls: run.toolCalls.map(c => ({ tool: c.tool, input: c.input, outcome: c.outcome, fixture: c.fixture ?? null, output: c.output })),
         response: run.response
@@ -194,7 +206,7 @@ async function main() {
 
   const summary = summarise(results);
   const sha = gitSha();
-  const report = { sha, date: new Date().toISOString(), live: args.live, repeat: args.repeat, summary, results };
+  const report = { sha, date: new Date().toISOString(), live: args.live, native: !!args.native, repeat: args.repeat, summary, results };
   const out = args.out
     ? path.resolve(args.out)
     : path.join(EVALS, 'results', `${new Date().toISOString().slice(0, 10)}-${sha}.json`);
@@ -202,6 +214,10 @@ async function main() {
   fs.writeFileSync(out, JSON.stringify(report, null, 2) + '\n');
 
   console.log(`\n${summary.passed}/${summary.runs} passed (${Math.round(summary.passRate * 100)}%), median ${summary.medianTokens} tokens`);
+  if (summary.totalTokens) {
+    const pct = Math.round((summary.totalCachedTokens / summary.totalTokens) * 100);
+    console.log(`  ${summary.totalCachedTokens} of ${summary.totalTokens} tokens were cached prefix (${pct}%); median uncached ${summary.medianUncachedTokens} per task`);
+  }
   for (const [agent, a] of Object.entries(summary.agents)) {
     console.log(`  ${agent.padEnd(9)} ${a.passed}/${a.runs}  median ${a.medianTokens} tok, ${a.medianToolCalls} tool call(s)`);
   }

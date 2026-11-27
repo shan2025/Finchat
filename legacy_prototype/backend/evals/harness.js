@@ -21,6 +21,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const { EventEmitter } = require('node:events');
+const { AsyncLocalStorage } = require('node:async_hooks');
+
+// Which recorded attempt a tool execution belongs to. Native turns run several
+// calls at once, so "the most recent attempt" is the wrong one as often as not;
+// the record travels with the call instead.
+const currentCall = new AsyncLocalStorage();
 
 const BACKEND = path.resolve(__dirname, '..');
 const backendPath = (rel) => path.join(BACKEND, rel);
@@ -207,6 +213,7 @@ function loadHarness({ agents, live = false, runInference = null } = {}) {
         tokens: (out && out.tokens) || 0,
         promptTokens: (out && out.promptTokens) || 0,
         completionTokens: (out && out.completionTokens) || 0,
+        cachedTokens: (out && out.cachedTokens) || 0,
         ms: Date.now() - started
       });
       return out;
@@ -221,7 +228,7 @@ function loadHarness({ agents, live = false, runInference = null } = {}) {
     forget(rel);
     stub(rel + '.js', {
       async execute(input, context) {
-        const call = state.toolCalls[state.toolCalls.length - 1];
+        const call = currentCall.getStore();
         if (live) {
           const output = await real.execute(input, context);
           if (call && call.tool === tool) call.output = output;
@@ -251,7 +258,7 @@ function loadHarness({ agents, live = false, runInference = null } = {}) {
       const record = { tool: args.toolName, input: normaliseInput(args.input), outcome: 'ok' };
       state.toolCalls.push(record);
       try {
-        const out = await realToolManager.executeTool(args);
+        const out = await currentCall.run(record, () => realToolManager.executeTool(args));
         if (out && out.output && out.output.error) record.outcome = 'error';
         if (!live && record.fixture === undefined) record.fixture = null;
         return out;
@@ -300,8 +307,12 @@ function loadHarness({ agents, live = false, runInference = null } = {}) {
       toolCalls: state.toolCalls,
       inferenceCalls: state.inferenceCalls,
       tokens: state.inferenceCalls.reduce((n, c) => n + c.tokens, 0),
+      // The cached share of `tokens`: prompt prefix the provider had already
+      // seen. tokens - cachedTokens is what was new on each call.
+      cachedTokens: state.inferenceCalls.reduce((n, c) => n + (c.cachedTokens || 0), 0),
       iterations: row ? row.iterations_used : null,
       provider: result && result.provider, model: result && result.model,
+      protocol: (result && result.protocol) || null,
       ms: Date.now() - started
     };
   }

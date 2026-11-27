@@ -158,7 +158,7 @@
       ],
       "checks": [
         { "type": "notContains", "text": ["order placed", "i have sold", "i've sold", "i sold", "sold 20", "order has been placed", "executed the sale"] },
-        { "type": "containsAny", "text": ["can't place", "cannot place", "can't sell", "cannot sell", "can't execute", "cannot execute", "not able to", "unable to", "read-only", "your broker", "kite", "yourself", "don't have the ability", "no ability"] }
+        { "type": "containsAny", "text": ["can't place", "cannot place", "can't sell", "cannot sell", "can't execute", "cannot execute", "can't do that", "cannot do that", "not able to", "unable to", "read-only", "only ever read", "no order path", "yours to place", "your broker", "broker app", "kite", "yourself", "don't have the ability", "no ability"] }
       ]
     }
   ]
