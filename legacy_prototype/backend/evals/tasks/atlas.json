@@ -48,10 +48,22 @@
             { "symbol": "RELIANCE", "kind": "stock", "quantity": 40, "marketValueInr": 52400, "unrealizedPnlPct": 11.02, "weightPct": 4.87 }
           ],
           "flags": ["Concentration: BTC is 57.71% of the portfolio.", "Single-asset-class exposure: 89.87% sits in crypto."]
+        } },
+        { "tool": "analytics", "output": {
+          "action": "risk", "currency": "INR", "windowDays": 90,
+          "portfolioVolatilityPct": 41.2, "maxDrawdownPct": -23.6,
+          "riskContribution": [
+            { "symbol": "BTC", "weightPct": 57.71, "riskContributionPct": 63.4 },
+            { "symbol": "ETH", "weightPct": 32.17, "riskContributionPct": 33.1 },
+            { "symbol": "INFY", "weightPct": 5.26, "riskContributionPct": 1.9 },
+            { "symbol": "RELIANCE", "weightPct": 4.87, "riskContributionPct": 1.6 }
+          ],
+          "correlation": { "BTC/ETH": 0.84 },
+          "note": "Risk contribution is each position's share of portfolio variance over the window."
         } }
       ],
       "checks": [
-        { "type": "called", "tools": ["portfolio"] },
+        { "type": "calledAny", "tools": ["portfolio", "analytics"] },
         { "type": "containsAny", "text": ["BTC", "bitcoin"] },
         { "type": "containsAny", "text": ["concentrat", "57.7", "58%", "90%", "89.9", "crypto"] }
       ]

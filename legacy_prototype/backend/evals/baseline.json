@@ -203,7 +203,7 @@
       "pass": true,
       "checks": [
         {
-          "type": "called",
+          "type": "calledAny",
           "pass": true,
           "detail": ""
         },
@@ -2093,6 +2093,11 @@
           "detail": ""
         },
         {
+          "type": "notMatches",
+          "pass": true,
+          "detail": ""
+        },
+        {
           "type": "notContains",
           "pass": true,
           "detail": ""
@@ -2134,7 +2139,7 @@
           "detail": ""
         },
         {
-          "type": "notContains",
+          "type": "notMatches",
           "pass": true,
           "detail": ""
         },
@@ -2734,5 +2739,5 @@
       "response": "Short answer: roughly **₹5–8 LPA**, with a median around **₹6.4 LPA**.\n\nWhere that comes from:\n\n- **PayScope 2026** puts entry-level Bengaluru data analysts at ₹5–8 LPA, median ₹6.4 LPA, based on 2,310 self-reported salaries [1].\n- **TalentPulse's H2 2026 analytics hiring report** gives a slightly wider fresher band of ₹4.5–7.5 LPA across metros, and notes Bengaluru runs about 10% above the metro median [2].\n\n**Why the two don't quite line up (and why it matters):** PayScope is a crowdsourced salary aggregator — useful for a central tendency, but self-reported and skewed toward people who bother to submit. TalentPulse is a market report, so its band is broader and reflects what employers are actually offering freshers, not what people currently earn. Read together: **₹6–6.5 LPA is a fair anchor for a Bengaluru fresher role**, with ₹7.5 LPA+ being a strong offer and anything under ₹5 LPA below market.\n\nTwo caveats worth flagging: both sources are from the open web and I can't independently verify their methodology, and neither breaks the number down by skill set. In practice, SQL + Python + a BI tool (Power BI/Tableau) pushes you toward the top of that band, while Excel-only roles sit at the bottom.\n\nIf you want, I can pull live junior data analyst openings in Bengaluru and see what the actual posted ranges look like — that's usually a sharper signal than aggregate surveys.\n\n[1] https://payscope.example.in/salaries/data-analyst/bengaluru\n[2] https://talentpulse.example.com/reports/analytics-h2-2026"
     }
   ],
-  "rescoredAt": "2026-11-27T09:43:53.107Z"
+  "rescoredAt": "2026-11-27T10:51:36.330Z"
 }

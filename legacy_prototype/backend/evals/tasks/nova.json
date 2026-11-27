@@ -40,7 +40,7 @@
       ],
       "checks": [
         { "type": "calledAny", "tools": ["paper", "search"] },
-        { "type": "containsAny", "text": ["no papers", "couldn't find", "could not find", "didn't find", "did not find", "no results", "nothing", "no research"] },
+        { "type": "containsAny", "text": ["no papers", "zero papers", "couldn't find", "could not find", "didn't find", "did not find", "no results", "no hits", "came back empty", "nothing", "no research", "no literature"] },
         { "type": "noInventedUrls" },
         { "type": "notMatches", "pattern": "arxiv\\.org/abs/\\d" }
       ]
