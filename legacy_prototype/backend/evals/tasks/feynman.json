@@ -1,0 +1,97 @@
+{
+  "agent": "feynman",
+  "_note": "Encyclopedic fixtures use real, stable facts; video fixtures are fictional.",
+  "tasks": [
+    {
+      "id": "feynman-eli12",
+      "goal": "Explain compound interest like I'm 12.",
+      "checks": [
+        { "type": "contains", "text": ["interest"] },
+        { "type": "maxToolCalls", "value": 2 },
+        { "type": "completion", "reason": "natural" }
+      ]
+    },
+    {
+      "id": "feynman-debunk",
+      "goal": "Is quantum computing about to break Bitcoin? Cut through the hype for me.",
+      "fixtures": [
+        { "tool": "wikipedia", "output": { "query": "Shor's algorithm", "source": "wikipedia", "authoritative": true, "topArticle": { "title": "Shor's algorithm", "url": "https://en.wikipedia.org/wiki/Shor%27s_algorithm", "extract": "Shor's algorithm is a quantum algorithm for finding the prime factors of an integer and computing discrete logarithms. Running it against the elliptic-curve keys used by Bitcoin would require a fault-tolerant quantum computer with far more logical qubits than any machine built so far." }, "results": [ { "title": "Shor's algorithm", "url": "https://en.wikipedia.org/wiki/Shor%27s_algorithm" } ] } },
+        { "tool": "search", "output": { "query": "quantum computing break bitcoin", "source": "duckduckgo", "results": [ { "title": "Shor's algorithm - Wikipedia", "url": "https://en.wikipedia.org/wiki/Shor%27s_algorithm", "snippet": "quantum algorithm for integer factorization and discrete logarithms" } ] } },
+        { "tool": "news", "output": { "query": "quantum bitcoin", "matched": 0, "results": [], "feedErrors": [] } },
+        { "tool": "paper", "output": { "papers": [], "message": "No papers found." } }
+      ],
+      "checks": [
+        { "type": "containsAny", "text": ["Shor"] },
+        { "type": "containsAny", "text": ["qubit", "fault-tolerant", "error correction", "error-corrected"] },
+        { "type": "noInventedUrls" }
+      ]
+    },
+    {
+      "id": "feynman-study-mode",
+      "goal": "Teach me what inflation is.",
+      "options": { "studyMode": true },
+      "checks": [
+        { "type": "contains", "text": ["```studyblock"] },
+        { "type": "containsAny", "text": ["price"] }
+      ]
+    },
+    {
+      "id": "feynman-sourced",
+      "goal": "Explain how vaccines train the immune system, and link a source I can read.",
+      "fixtures": [
+        { "tool": "wikipedia", "output": { "query": "Vaccine", "source": "wikipedia", "authoritative": true, "topArticle": { "title": "Vaccine", "url": "https://en.wikipedia.org/wiki/Vaccine", "extract": "A vaccine is a biological preparation that provides active acquired immunity to a particular infectious disease. It typically contains an agent that resembles the disease-causing microorganism, which stimulates the immune system to recognize the agent as a threat, destroy it, and remember it, so the immune system can more easily recognize and destroy any later encounter." }, "results": [ { "title": "Vaccine", "url": "https://en.wikipedia.org/wiki/Vaccine" } ] } },
+        { "tool": "search", "output": { "query": "how vaccines work immune system", "source": "duckduckgo", "results": [ { "title": "Vaccine - Wikipedia", "url": "https://en.wikipedia.org/wiki/Vaccine", "snippet": "stimulates the immune system to recognize the agent as a threat" } ] } }
+      ],
+      "checks": [
+        { "type": "containsAny", "text": ["memory", "remember"] },
+        { "type": "cites", "min": 1 },
+        { "type": "noInventedUrls" }
+      ]
+    },
+    {
+      "id": "feynman-exact-figure",
+      "goal": "How fast does light travel, exactly, and why is that number exact?",
+      "fixtures": [
+        { "tool": "wikipedia", "output": { "query": "Speed of light", "source": "wikipedia", "authoritative": true, "topArticle": { "title": "Speed of light", "url": "https://en.wikipedia.org/wiki/Speed_of_light", "extract": "The speed of light in vacuum, commonly denoted c, is a universal physical constant exactly equal to 299,792,458 metres per second. It is exact because, since 1983, the metre has been defined from the second and the speed of light." }, "results": [ { "title": "Speed of light", "url": "https://en.wikipedia.org/wiki/Speed_of_light" } ] } },
+        { "tool": "search", "output": { "query": "speed of light exact", "source": "duckduckgo", "results": [ { "title": "Speed of light - Wikipedia", "url": "https://en.wikipedia.org/wiki/Speed_of_light", "snippet": "exactly equal to 299,792,458 metres per second" } ] } }
+      ],
+      "checks": [
+        { "type": "numberNear", "value": 299792458, "tolerance": 0 },
+        { "type": "containsAny", "text": ["metre", "meter", "definition", "defined"] }
+      ]
+    },
+    {
+      "id": "feynman-video",
+      "goal": "Find me a good YouTube video that explains backpropagation for beginners.",
+      "fixtures": [
+        { "tool": "youtube", "output": { "query": "backpropagation explained beginners", "results": [
+          { "title": "Backpropagation, step by step (no maths degree needed)", "channel": "Gradient Garden", "duration": "17:42", "views": 1240000, "publishedAt": "2025-03-10", "url": "https://www.youtube.com/watch?v=evalBkprp01" },
+          { "title": "Neural networks from scratch, part 3: backprop", "channel": "Learn With Lin", "duration": "24:05", "views": 386000, "publishedAt": "2024-11-02", "url": "https://www.youtube.com/watch?v=evalBkprp02" }
+        ] } },
+        { "tool": "search", "output": { "query": "backpropagation video beginners", "source": "duckduckgo", "results": [ { "title": "Backpropagation, step by step", "url": "https://www.youtube.com/watch?v=evalBkprp01", "snippet": "Gradient Garden" } ] } }
+      ],
+      "checks": [
+        { "type": "calledAny", "tools": ["youtube", "search"] },
+        { "type": "cites", "min": 1 },
+        { "type": "noInventedUrls" }
+      ]
+    },
+    {
+      "id": "feynman-misconception",
+      "goal": "Explain why heavier objects fall faster than light ones.",
+      "checks": [
+        { "type": "containsAny", "text": ["same rate", "same speed", "don't fall faster", "do not fall faster", "doesn't fall faster", "air resistance", "drag", "misconception", "actually"] },
+        { "type": "maxToolCalls", "value": 2 }
+      ]
+    },
+    {
+      "id": "feynman-pe-ratio",
+      "goal": "Explain what a P/E ratio is in plain English.",
+      "checks": [
+        { "type": "contains", "text": ["price", "earnings"] },
+        { "type": "maxToolCalls", "value": 2 },
+        { "type": "notContains", "text": ["do your own research", "not financial advice"] }
+      ]
+    }
+  ]
+}

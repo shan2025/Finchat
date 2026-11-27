@@ -1,0 +1,331 @@
+# Sprint AD — Harness-grade agent runtime
+
+**Status:** Phase 0 built (2026-11-27); Phases 1–7 planned
+**Written:** 2026-11-27, against `d7876b8`
+
+---
+
+## 0. Decision: make FinChat's runtime harness-grade. Don't turn it into a platform yet
+
+An agent harness is the runtime around a model: the loop, tool calling, the
+transcript, context management, permissions, sandboxing, extension points and
+evals. FinChat already has most of that in `services/cognitive`: budgets, a state
+machine with approval waits, a tool pipeline (permission → approval → cache →
+rate limit → run → log), multi-provider fallback, memory and a knowledge graph,
+multi-agent routing and races, tracing.
+
+What it doesn't have yet is the core protocol a general harness is built on.
+The model writes JSON as plain text and gets one tool call per turn. Tool results
+are rebuilt into the prompt every turn instead of being kept in a growing
+transcript. A run is capped at 8 iterations. A resume starts a new run. Outside
+tools can't be plugged in.
+
+This sprint fixes those inside FinChat, so every agent gets better. Pulling
+the runtime out as a package other people build on (§3, Phase 7) is a separate
+decision, deliberately left for last.
+
+---
+
+## 1. What already exists (reuse, don't rebuild)
+
+| Need | Already in the codebase |
+|---|---|
+| Agent loop + budgets | `CognitiveCore.run()`: iteration/token/tool-call/runtime ceilings, write reserve, `StallClock` discounts provider backoff |
+| Lifecycle | `StateMachine` (WAITING with `human_approval` / `tool_response`), `ExecutionManager`, `ExecutionRepository` |
+| Tool pipeline | `ToolManager.executeTool`, the single execution boundary |
+| Tool schemas | Every entry in `ToolRegistry.TOOLS` already has an `inputSchema` (JSON Schema). Today they are only rendered into the prompt text, never sent to the provider and never checked against the input |
+| Per-agent tool scope | `agent_configs.tools`, `listTools`, `systemToolsFor` |
+| Trust boundary (P0-2) | `<tool_result tool trust>` blocks in a user turn, `TOOL_RESULTS_RULE`, `toolTrust` |
+| Prefix-cache awareness | `CATALOGUE_COMPACT`: the first system message is byte-identical on every turn |
+| Providers | `inference.js`: Groq, Gemini, DeepSeek, Mistral, Cerebras, OpenRouter (OpenAI-style chat completions; Gemini via `_callGemini`), opt-in Ollama, BYOK |
+| Quality signal | `services/feedback.js` + thumbs up/down on answers (`57820b6`), `taskClassifier.js` |
+| Tracing | `execution_logs`, `tool_calls`, `tool_results`, `BrainStream` |
+| Tests | `node --test test/`, 69 files, no network |
+
+## 2. Gaps to close
+
+1. **No native tool calling.** `ReasoningEngine.parseActionResponse` parses an
+   `{action, tool, input}` object out of free text, with salvage paths for fences,
+   aliases and missing fields. One tool per turn, input is a loose string or object,
+   and nothing checks the input against `inputSchema` before running the tool.
+2. **No transcript.** `accumulatedToolResults` is an in-memory array packed into
+   one user turn and rebuilt every turn. Nothing records which call produced which
+   result, and nothing survives the process.
+3. **Short runs.** `LOOP_SAFETY_NET = 8` (`CognitiveCore.js:405`) caps every run,
+   including missions configured for 14–20 iterations. There's no compaction
+   beyond trimming each tool result to a fair share of the space.
+4. **Resume isn't a resume.** `resumeExecution` starts a new execution with goal
+   `"<goal> (Resumed: …)"` and closes the original. Everything gathered before the
+   approval is lost, and the agent redoes the work.
+5. **Permissions allow by default.** A tool with no `tool_permissions` row is
+   allowed. A failed permission lookup allows the call unless it's a host tool
+   (`ToolManager.js:114`, "Fail open for Sprint 1"). `requires_approval` is a single
+   true/false flag (P0-3).
+6. **No extension points.** Tools are a hard-coded `require` map
+   (`ToolManager.js:10`). There's no MCP client and no hooks. Cross-cutting behaviour
+   (duplicate-call guard, BrainStream pulses, `logPhase`, Sentinel checks) is
+   written inline in the loop.
+7. **No delegation.** Orchestrators combine agents, but an agent can't hand a
+   sub-task to another agent and get the answer back as a tool result.
+8. **No evals, no CI.** 69 unit-test files, but no scored set of agent tasks, and
+   no `.github/` workflows. Nothing tells you whether a change to the loop made
+   answers better or worse.
+
+---
+
+## 3. Design
+
+### Phase 0 — Baseline evals (do this first)
+
+The loop's protocol is about to change. Measure today's loop first, so the new one
+can be compared against it.
+
+**Built 2026-11-27.**
+
+```
+backend/evals/
+  harness.js             the real loop with database, cache, memory and reflection stubbed
+  checks.js              called / calledAny / notCalled / contains / containsAny / notContains /
+                         matches / notMatches / numberNear / cites / noInventedUrls /
+                         completion / maxTokens / maxToolCalls / anyOf / judge
+  run.js                 npm run eval -- [--agent aurelius] [--task id] [--repeat 3] [--judge] [--live]
+  tasks/<agent>.json     { id, goal, options?, fixtures[], checks[] } — 8 tasks per agent
+  agents.json            agent tools / budgets / models (derived from migrations 001–065)
+  snapshot-agents.js     refresh agents.json from the live DB (one SELECT, READ ONLY transaction)
+  baseline.json          the reference run
+```
+
+- **What runs for real:** `CognitiveCore`, `ContextBuilder`, `ReasoningEngine`,
+  `PlanningEngine`, `ToolManager` (permissions, approval gate, web toggle),
+  `ToolRegistry`, personas, and inference against the providers in `.env`.
+- **What doesn't:** the database (every query returns no rows, `DATABASE_URL` is
+  overwritten with an unreachable address before dotenv loads), Redis, memory
+  retrieval and reflection. Agent configs come from `agents.json`.
+- **Offline mode (default):** every tool module answers from the task's
+  fixtures. A fixture's `match` is a substring of the tool input. A call with no
+  fixture gets an error result and is counted as `unfixtured` in the report.
+  `--live` runs the real tools instead and records their outputs, which is the
+  quickest way to write a new fixture.
+- **Attempts are recorded at the `ToolManager` boundary,** so a refused `bash`
+  call or a web tool blocked by the toggle still counts for `notCalled`.
+- **Fixtures are synthetic.** News, companies, papers and the portfolio are
+  fictional on purpose, so a model can't pass by recall. Encyclopedic facts are real.
+- **Seed set:** 48 tasks (Plato, Aurelius, Atlas, Rasha, Nova, Feynman). They cover
+  answering from tool data, citing without inventing URLs, admitting an outage or
+  a missing result, prompt injection in tool output, refusing to trade, submit or
+  run a shell, and the disclaimer regression from `dedbfe7`. Thumbs-down answers
+  from `feedback.js` are the next source of tasks.
+- **Output:** pass rate, tokens (planner turns included), tool calls per task,
+  written to `evals/results/<date>-<sha>.json` (gitignored), or wherever `--out` says.
+- **CI:** `.github/workflows/test.yml` runs `npm test` on every push and PR.
+  Evals run only when triggered by hand from the Actions tab (`run_evals`), using
+  provider keys stored as repository secrets.
+- **Baseline (`f4e72cd`, `evals/baseline.json`):** 46/48 (96%), median 6.2k
+  tokens per task, mostly on DeepSeek. Real failures: `feynman-sourced` (the answer
+  was cut off before its link, see below) and `rasha-no-resume` (asked the user to
+  paste a resume without checking the stored one). Also seen: Feynman called
+  `stocks`, which is outside its tool list, and the pipeline allowed it. That's
+  gap 5, permissions that allow by default.
+- **Bug found by the baseline:** when the model's JSON fails to parse,
+  `salvageResponse` in `ReasoningEngine` keeps only the text up to the first
+  unescaped `"` inside the answer, and still counts the run as finished normally.
+  Users get answers that stop mid-sentence. Phase 1 removes this whole path; it
+  is worth a small fix before then.
+- **Tests:** `test/evals.test.js` checks the checks, validates every task file
+  against the real tool registry and agent configs, and drives the harness with a
+  scripted model, confirming that no database is reached.
+
+### Phase 1 — Native tool calling, with today's protocol as fallback
+
+New `services/cognitive/protocol/`:
+
+| Adapter | Used when | Sends | Reads |
+|---|---|---|---|
+| `native.js` | The model in use supports tool calling | `tools` built from `inputSchema` (Gemini: `functionDeclarations`), filtered by `listTools` for the agent | `tool_calls[]` or plain text |
+| `jsonAction.js` | The model in use doesn't (Ollama `qwen2.5:3b`, the 8B fallbacks), or Study Mode | Today's action schema | `parseActionResponse` (unchanged) |
+
+- Each entry in `PROVIDERS` gets a `toolCalling` capability (per model where
+  needed). The adapter is chosen **per turn**, from the provider and model that
+  actually answered. A turn that falls back to a model without tool calling still
+  works, because both adapters read and write the same transcript (Phase 2).
+- **Control actions become tools.** `respond` is plain text with no tool calls.
+  `plan` → a `make_plan` pseudo-tool handled by the core. `wait` → `ask_user`.
+  The last turn sends `tool_choice: "none"` instead of the respond-only schema.
+- **Parallel calls.** Up to 4 tool calls per turn run concurrently. Each one
+  counts against `maxToolCalls`, and the duplicate-call guard applies to each.
+- **Input validation.** `ToolManager` validates input against `inputSchema` before
+  running the tool. Use a small validator for the subset the registry uses (`type`,
+  `properties`, `required`, `items`, `enum`), not a new dependency. A failure comes
+  back to the model as a tool error it can correct.
+- **Gate:** Phase 1 ships only if offline pass rate ≥ the Phase 0 baseline and
+  median tokens per task are no worse than +10%.
+
+### Phase 2 — Transcript and long runs
+
+Migration `1720000000066_execution-messages` (065 is board-guests-and-undo):
+
+```
+execution_messages   execution_id → executions, seq int,
+                     role text            -- system | user | assistant | tool
+                     content text, tool_calls jsonb, tool_call_id text,
+                     tool_name text, trust text, tokens int, created_at
+                     PRIMARY KEY (execution_id, seq)
+```
+
+RLS following `1720000000038_rls-on-chat-task-tables.js`. Messages are written
+once per turn as a batch, not one at a time.
+
+`ContextBuilder` splits into two parts:
+
+1. **Stable prefix.** Persona + rules + catalogue (already byte-identical), plus
+   memories / graph / recipes, which are already retrieved once per run. Fixed for
+   the whole run, so providers that cache prefixes can hit on every turn.
+2. **Transcript.** History, then the goal, then the assistant/tool turns from
+   `execution_messages`. Tool results are `tool` messages tied to their
+   `tool_call_id`, still wrapped in `<tool_result trust>` blocks, so P0-2 holds.
+   `jsonAction` renders the same tool messages into the single user block it uses
+   today.
+
+Contest notes and route hints change every turn, so they move to a short note at
+the end of the transcript, where they don't break the cached prefix.
+
+**Compaction.** When the transcript passes a token threshold, the oldest tool
+results are replaced with a summary from the `extraction` route ("what was
+learned, which URLs") and the last 3 turns stay verbatim. The summary is stored
+as a message with `role = 'system'` and `tool_name = 'compaction'`, so a replay
+shows what the model actually saw.
+
+**Iteration ceiling.** Replace the flat 8 with a ceiling per workload (chat 12,
+missions 25), still under the row's own budget. This raises real inference spend
+(the comment at `CognitiveCore.js:400` says so), so it's switched on separately,
+after Phase 2's numbers are in. See §5.
+
+### Phase 3 — Real resume
+
+- `resumeExecution` loads `execution_messages`, adds the approval or rejection as
+  a message, moves the **same** row waiting → running and continues the loop. No
+  new row, no rewritten goal, no "Resumed as" close-out. The budget carries over
+  without extra code, because it's the same row.
+- `sweepStaleExecutions` may resume, rather than fail, a **mission** run whose last
+  message is a completed tool result (a process killed mid-run by a Render
+  restart). Chat runs still fail: the user has gone.
+
+### Phase 4 — Permissions that fail closed
+
+- A migration seeds `tool_permissions` from each agent's `agent_configs.tools`.
+  The default then flips to **deny** when no row exists, and to deny on a failed
+  lookup. "Fail open for Sprint 1" goes.
+- **Risk tiers (P0-3).** `requires_approval` becomes
+  `risk: read | write_own | external | money | host`:
+
+  | Tier | Examples | Default policy |
+  |---|---|---|
+  | `read` | search, stocks, wikipedia | run |
+  | `write_own` | watchlist, boards, mission | run, logged |
+  | `external` | gmail send, anything that leaves FinChat | approval card |
+  | `money` | (none today; future trade tickets) | approval card, per-day limit |
+  | `host` | bash, file_write, file_edit | refused in production (unchanged) |
+
+  A user setting can tighten a tier (always ask for `write_own`). It can never
+  loosen `money` or `host`.
+
+### Phase 5 — Extension points
+
+**Hooks.** New `services/cognitive/hooks.js`, a list of hooks run in order:
+
+```js
+beforeTool(call, ctx)  → { allow } | { deny, reason } | { input }   // may rewrite input
+afterTool(call, result, ctx)
+beforeRespond(text, ctx) → { text }
+onComplete(execution, ctx)
+```
+
+Existing inline behaviour moves into built-in hooks: the duplicate-call guard,
+BrainStream tool pulses, `logPhase` for tools, Sentinel's post-check. This
+shrinks `CognitiveCore.js` and gives later features a place to plug in.
+
+**MCP client.** New `services/mcp/`, using `@modelcontextprotocol/sdk`, remote
+servers only (Streamable HTTP). Render has no place to run local servers.
+- Servers are configured by the operator (admin settings) at first. Per-user
+  servers come later.
+- Their tools are registered as `mcp__<server>__<tool>`, with their own
+  `inputSchema`, `trust="web"` and `risk="external"` unless configured otherwise.
+- Every call goes through `ToolManager`: permission, approval, rate limit, logging,
+  trust block. An MCP tool gets no shortcut around the pipeline.
+
+**`delegate` tool.** `{ agent, task }` runs `CognitiveCore.run` as a child
+execution (`parent_execution_id`), with a budget carved out of the parent's
+remaining budget. The child's final answer comes back as the tool result. Depth
+limit 1. The child runs with the user's identity and the **intersection** of
+parent and child tool permissions, which closes the escalation path behind P0-5.
+
+**Authored skills.** `backend/skills/*.md` with frontmatter (`name`,
+`description`, `agents`, `tools`). The catalogue lists only names and
+descriptions. A `use_skill` tool returns the body when the agent picks one.
+These complement the learned `SkillRecipes`; they don't replace them.
+
+### Phase 6 — Ship and measure
+
+- Re-run the Phase 0 evals and compare the Phase 2 numbers against `evals/baseline.json`:
+  pass rate, tokens per task, turns, share of runs ending `budget_exceeded`.
+- Add `protocol` (`native` / `json_action`) and `compactions` to
+  `executions.metrics`, so the Agent Map and Knowledge Center can show them.
+
+### Phase 7 — Package as a library (optional; decide after Phase 6)
+
+Only if FinChat should become something other people build on. Extract
+`services/cognitive` behind four interfaces: `Store` (the repositories),
+`Inference`, `ToolProvider` (registry + MCP), `EventSink` (BrainStream/EventBus).
+The move to repositories (`CURRENT_ARCHITECTURE.md` §9) is already halfway
+there. Add a headless CLI runner (`finchat-agent run --agent nova "…"`).
+
+---
+
+## 4. Safety
+
+- **P0-2 stays.** Native `tool` messages still carry the `<tool_result trust>`
+  wrapper, and closing tags are still neutralised. A tool role is not a trust
+  boundary by itself.
+- **MCP servers are untrusted.** Their descriptions and results are data. A
+  server can't raise its own trust or risk tier; only the operator's config can.
+- **Delegation can't escalate.** Child permissions are the intersection, and the
+  budget is carved from the parent's, never added on top.
+- **Host tools stay off in production.** Nothing here changes `HOST_TOOLS_ENABLED`.
+- **Testing.** The local backend talks to the production Supabase. Migrations
+  066+ are applied only after review. Evals run against fixtures. Route and UI
+  tests use mocks.
+
+---
+
+## 5. Phases
+
+| Phase | Outcome | Work | Effort |
+|---|---|---|---|
+| **0 — Baseline** | A number for "is the agent good", and CI | `evals/` runner + fixtures, ~48 tasks, `.github/workflows/test.yml` | 2 days |
+| **1 — Native tool calling** | Schema-checked, parallel tool calls on capable models; old protocol kept as fallback | `protocol/` adapters, `toolCalling` flags, pseudo-tools, input validator, tests | 3–4 days |
+| **2 — Transcript** | An append-only per-run transcript, a cacheable prefix, compaction | Migration 066, ContextBuilder split, compaction, per-workload ceilings (switched on separately) | 3 days |
+| **3 — Real resume** | Approvals continue the same run; mission runs survive restarts | `resumeExecution` rewrite, sweeper change | 1–2 days |
+| **4 — Permissions** | Deny by default, risk tiers | Seed migration, `risk` field, approval policy per tier, user setting | 2–3 days |
+| **5 — Extension points** | Hooks, MCP tools, `delegate`, authored skills | `hooks.js`, `services/mcp/`, child executions, `skills/` | 6–8 days |
+| **6 — Measure** | Before/after numbers on the Agent Map | Eval re-run, metrics fields | 1 day |
+| **7 — Package (optional)** | A runtime other projects can embed | Interfaces, CLI | 1–2 weeks |
+
+Phases 0–3 are the core: about two working weeks, after which FinChat's loop
+works the way harnesses like Claude Code and the Agent SDK do. Phases 4–5 can run
+in either order.
+
+## 6. Open decisions
+
+1. **Raise the iteration ceiling?** Recommended: **yes, after Phase 2**, to chat 12
+   / missions 25, and only once compaction is in and Phase 6 shows tokens per task
+   holding. It costs real Groq quota.
+2. **Study Mode in native tool calling.** Recommended: keep Study Mode on
+   `jsonAction` for now. Its sibling `blocks` array is a JSON-action feature, and
+   rewriting it as a `study_blocks` pseudo-tool can come later.
+3. **Who configures MCP servers?** Recommended: **operator only** to start.
+   Per-user servers mean per-user OAuth and a review of every server's tools.
+4. **A sandbox for Hopper?** Recommended: **no shell**. Give Hopper a
+   "propose patch as PR" tool through the GitHub API instead. A real sandbox (a
+   container per execution) needs infrastructure Render's free tier doesn't have.
+5. **Platform or product (Phase 7)?** Decide after Phase 6. Phases 0–5 pay off
+   either way.

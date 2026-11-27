@@ -6,6 +6,7 @@
     "scripts": {
         "test": "node --test test/",
         "test:watch": "node --test --watch test/",
+        "eval": "node evals/run.js",
         "build:css": "tailwindcss -c ../frontend/tailwind.config.js -i ../frontend/tailwind.input.css -o ../frontend/finchat_tw.css --minify && tailwindcss -c ../frontend/tailwind.audit.config.js -i ../frontend/tailwind.input.css -o ../frontend/finchat_tw_audit.css --minify",
         "watch:css": "tailwindcss -c ../frontend/tailwind.config.js -i ../frontend/tailwind.input.css -o ../frontend/finchat_tw.css --watch",
         "start": "node server.js",

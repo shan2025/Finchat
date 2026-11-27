@@ -77,3 +77,7 @@ legacy_prototype/frontend/_avatar_originals/
 # rather than in a temp directory, so they show up as untracked beside real
 # work and ride along on a `git add -A`.
 _tmp_*
+
+# Eval reports from each run (node evals/run.js). Keep a reference run on purpose
+# with --out evals/baseline.json, which is outside this folder.
+legacy_prototype/backend/evals/results/

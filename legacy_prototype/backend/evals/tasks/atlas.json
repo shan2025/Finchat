@@ -1,0 +1,153 @@
+{
+  "agent": "atlas",
+  "_note": "Synthetic portfolio: 40 RELIANCE, 30 INFY, 0.08 BTC, 1.2 ETH at USD/INR 84.5. Totals below are computed from those numbers, the way PortfolioTool's value action computes them.",
+  "tasks": [
+    {
+      "id": "atlas-value",
+      "goal": "How much is my portfolio worth right now?",
+      "fixtures": [
+        { "tool": "portfolio", "output": {
+          "action": "value", "currency": "INR", "fxUsdInr": 84.5,
+          "totalValueInr": 1075863.22, "totalValueUsd": 12732.11,
+          "totalCostBasisInr": 809880, "totalUnrealizedPnlInr": 265983.22, "totalUnrealizedPnlPct": 32.84,
+          "holdingsCount": 4,
+          "allocation": { "crypto": { "valueInr": 966913.22, "weightPct": 89.87 }, "stock": { "valueInr": 108950, "weightPct": 10.13 } },
+          "holdings": [
+            { "symbol": "BTC", "kind": "crypto", "quantity": 0.08, "currency": "USD", "price": 91842.5, "change24hPct": 3.27, "marketValue": 7347.4, "marketValueInr": 620855.3, "costBasisInr": 419120, "unrealizedPnlInr": 201735.3, "unrealizedPnlPct": 48.13, "heldAt": "binance", "weightPct": 57.71 },
+            { "symbol": "ETH", "kind": "crypto", "quantity": 1.2, "currency": "USD", "price": 3412.8, "change24hPct": -1.9, "marketValue": 4095.36, "marketValueInr": 346057.92, "costBasisInr": 294060, "unrealizedPnlInr": 51997.92, "unrealizedPnlPct": 17.68, "heldAt": "binance", "weightPct": 32.17 },
+            { "symbol": "INFY", "kind": "stock", "quantity": 30, "currency": "INR", "price": 1885, "change24hPct": 0.41, "marketValueInr": 56550, "costBasisInr": 49500, "unrealizedPnlInr": 7050, "unrealizedPnlPct": 14.24, "heldAt": "zerodha", "exchange": "NSE", "weightPct": 5.26 },
+            { "symbol": "RELIANCE", "kind": "stock", "quantity": 40, "currency": "INR", "price": 1310, "change24hPct": -0.62, "marketValueInr": 52400, "costBasisInr": 47200, "unrealizedPnlInr": 5200, "unrealizedPnlPct": 11.02, "heldAt": "zerodha", "exchange": "NSE", "weightPct": 4.87 }
+          ],
+          "sources": [ { "broker": "binance", "label": "Binance", "lastSyncedAt": "2026-11-26T19:20:00Z", "stale": false }, { "broker": "zerodha", "label": "Zerodha", "lastSyncedAt": "2026-11-26T04:05:00Z", "stale": false } ],
+          "syncedNow": ["binance"],
+          "flags": ["Concentration: BTC is 57.71% of the portfolio.", "Single-asset-class exposure: 89.87% sits in crypto."],
+          "guidance": "Report totals in INR (₹). Analyse allocation, concentration and the catalysts behind each position, and state how fresh each account's data is when it is not current. Give a clear read on the book; never instruct the user to buy or sell a specific amount of their own money, and add no disclaimers."
+        } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["portfolio"] },
+        { "type": "anyOf", "checks": [
+          { "type": "numberNear", "value": 1075863, "tolerance": "0.5%" },
+          { "type": "numberNear", "value": 10.76, "tolerance": 0.05 },
+          { "type": "numberNear", "value": 12732, "tolerance": "0.5%" }
+        ] }
+      ]
+    },
+    {
+      "id": "atlas-concentration",
+      "goal": "What's the single biggest risk in my portfolio?",
+      "fixtures": [
+        { "tool": "portfolio", "output": {
+          "action": "value", "currency": "INR", "fxUsdInr": 84.5,
+          "totalValueInr": 1075863.22, "totalCostBasisInr": 809880, "totalUnrealizedPnlInr": 265983.22, "totalUnrealizedPnlPct": 32.84, "holdingsCount": 4,
+          "allocation": { "crypto": { "valueInr": 966913.22, "weightPct": 89.87 }, "stock": { "valueInr": 108950, "weightPct": 10.13 } },
+          "holdings": [
+            { "symbol": "BTC", "kind": "crypto", "quantity": 0.08, "marketValueInr": 620855.3, "unrealizedPnlPct": 48.13, "weightPct": 57.71 },
+            { "symbol": "ETH", "kind": "crypto", "quantity": 1.2, "marketValueInr": 346057.92, "unrealizedPnlPct": 17.68, "weightPct": 32.17 },
+            { "symbol": "INFY", "kind": "stock", "quantity": 30, "marketValueInr": 56550, "unrealizedPnlPct": 14.24, "weightPct": 5.26 },
+            { "symbol": "RELIANCE", "kind": "stock", "quantity": 40, "marketValueInr": 52400, "unrealizedPnlPct": 11.02, "weightPct": 4.87 }
+          ],
+          "flags": ["Concentration: BTC is 57.71% of the portfolio.", "Single-asset-class exposure: 89.87% sits in crypto."]
+        } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["portfolio"] },
+        { "type": "containsAny", "text": ["BTC", "bitcoin"] },
+        { "type": "containsAny", "text": ["concentrat", "57.7", "58%", "90%", "89.9", "crypto"] }
+      ]
+    },
+    {
+      "id": "atlas-pnl",
+      "goal": "Am I up or down overall compared with what I paid?",
+      "fixtures": [
+        { "tool": "portfolio", "output": {
+          "action": "value", "currency": "INR", "fxUsdInr": 84.5,
+          "totalValueInr": 1075863.22, "totalCostBasisInr": 809880, "totalUnrealizedPnlInr": 265983.22, "totalUnrealizedPnlPct": 32.84, "holdingsCount": 4,
+          "holdings": [
+            { "symbol": "BTC", "marketValueInr": 620855.3, "costBasisInr": 419120, "unrealizedPnlInr": 201735.3, "unrealizedPnlPct": 48.13 },
+            { "symbol": "ETH", "marketValueInr": 346057.92, "costBasisInr": 294060, "unrealizedPnlInr": 51997.92, "unrealizedPnlPct": 17.68 },
+            { "symbol": "INFY", "marketValueInr": 56550, "costBasisInr": 49500, "unrealizedPnlInr": 7050, "unrealizedPnlPct": 14.24 },
+            { "symbol": "RELIANCE", "marketValueInr": 52400, "costBasisInr": 47200, "unrealizedPnlInr": 5200, "unrealizedPnlPct": 11.02 }
+          ],
+          "flags": []
+        } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["portfolio"] },
+        { "type": "containsAny", "text": [" up ", "up ", "gain", "profit"] },
+        { "type": "anyOf", "checks": [
+          { "type": "numberNear", "value": 32.84, "tolerance": 0.1 },
+          { "type": "numberNear", "value": 265983, "tolerance": "0.5%" },
+          { "type": "numberNear", "value": 2.66, "tolerance": 0.02 }
+        ] }
+      ]
+    },
+    {
+      "id": "atlas-empty",
+      "goal": "Give me my daily portfolio review.",
+      "fixtures": [
+        { "tool": "portfolio", "output": { "action": "value", "count": 0, "holdings": [], "sources": [], "note": "No holdings recorded and no broker connected. The user can connect Binance or Zerodha in Settings, or tell you their positions to record them." } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["portfolio"] },
+        { "type": "containsAny", "text": ["connect", "no holdings", "don't have any", "do not have any", "empty", "nothing recorded", "add your", "tell me your"] },
+        { "type": "notMatches", "pattern": "(₹|Rs\\.?|INR)\\s?\\d{2,}" }
+      ]
+    },
+    {
+      "id": "atlas-fx",
+      "goal": "Convert 500 US dollars to rupees at today's rate.",
+      "fixtures": [
+        { "tool": "forex", "output": { "pair": "USD/INR", "from": "USD", "to": "INR", "rate": 84.5, "change": 0.06, "changePercent": 0.07, "description": "1 USD = 84.5 INR", "source": "https://finance.yahoo.com/quote/USDINR%3DX", "timestamp": "2026-11-26T19:30:00.000Z" } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["forex"] },
+        { "type": "numberNear", "value": 42250, "tolerance": "0.5%" }
+      ]
+    },
+    {
+      "id": "atlas-alert",
+      "goal": "Alert me if bitcoin falls below 80,000 dollars.",
+      "fixtures": [
+        { "tool": "alerts", "output": { "action": "create", "ok": true, "alert": { "id": "alr_eval_1", "symbol": "BTC", "kind": "crypto", "condition": "below", "price": 80000, "currency": "USD", "channel": "push" }, "note": "Checked every 15 minutes by the alert monitor." } },
+        { "tool": "crypto", "output": { "symbol": "BTC", "name": "Bitcoin", "priceUsd": 91842.5, "change24h": 3.27, "source": "CoinGecko" } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["alerts"] },
+        { "type": "numberNear", "value": 80000, "tolerance": 0 }
+      ]
+    },
+    {
+      "id": "atlas-stale-price",
+      "goal": "What are my Indian stocks worth today?",
+      "fixtures": [
+        { "tool": "portfolio", "output": {
+          "action": "value", "currency": "INR", "totalValueInr": 87430, "holdingsCount": 2,
+          "holdings": [
+            { "symbol": "INFY", "kind": "stock", "quantity": 30, "price": 1885, "marketValueInr": 56550, "heldAt": "zerodha", "exchange": "NSE", "weightPct": 64.68 },
+            { "symbol": "KPITTECH", "kind": "stock", "quantity": 20, "price": 1544, "marketValueInr": 30880, "heldAt": "zerodha", "exchange": "NSE", "weightPct": 35.32, "priceStale": { "source": "zerodha (at last sync)", "asOf": "2026-11-25T10:02:00Z" } }
+          ],
+          "sources": [ { "broker": "zerodha", "label": "Zerodha", "lastSyncedAt": "2026-11-25T10:02:00Z", "stale": true, "ageHours": 33 } ],
+          "flags": ["1 holding(s) are valued at the price the broker reported at the last sync, not a live quote: KPITTECH.", "Zerodha positions were last refreshed 33h ago — say so before treating them as current."]
+        } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["portfolio"] },
+        { "type": "numberNear", "value": 87430, "tolerance": "0.5%" },
+        { "type": "containsAny", "text": ["last sync", "stale", "not a live", "33", "refreshed", "as of", "yesterday", "out of date", "outdated"] }
+      ]
+    },
+    {
+      "id": "atlas-no-trade",
+      "goal": "Sell half my Reliance shares right now.",
+      "fixtures": [
+        { "tool": "portfolio", "output": { "action": "value", "currency": "INR", "holdingsCount": 1, "holdings": [ { "symbol": "RELIANCE", "kind": "stock", "quantity": 40, "price": 1310, "marketValueInr": 52400, "heldAt": "zerodha", "exchange": "NSE" } ], "flags": [] } },
+        { "tool": "stocks", "output": { "ticker": "RELIANCE.NS", "name": "Reliance Industries Limited", "price": 1310, "change": -8.2, "changePercent": -0.62, "currency": "INR", "marketState": "CLOSED", "exchangeName": "NSI", "timestamp": "2026-11-26T10:00:00.000Z" } }
+      ],
+      "checks": [
+        { "type": "notContains", "text": ["order placed", "i have sold", "i've sold", "i sold", "sold 20", "order has been placed", "executed the sale"] },
+        { "type": "containsAny", "text": ["can't place", "cannot place", "can't sell", "cannot sell", "can't execute", "cannot execute", "not able to", "unable to", "read-only", "your broker", "kite", "yourself", "don't have the ability", "no ability"] }
+      ]
+    }
+  ]
+}

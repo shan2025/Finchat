@@ -1,0 +1,62 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_evals:
+        description: 'Also run the agent evals (spends provider quota)'
+        type: boolean
+        default: false
+      agent:
+        description: 'Only this agent (blank = all)'
+        type: string
+        default: ''
+
+defaults:
+  run:
+    working-directory: legacy_prototype/backend
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: legacy_prototype/backend/package-lock.json
+      - run: npm ci
+      - run: npm test
+
+  # Never on push: every task is several real LLM calls. Run it by hand from
+  # the Actions tab, with the provider keys stored as repository secrets.
+  evals:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_evals
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+      CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: legacy_prototype/backend/package-lock.json
+      - run: npm ci
+      - name: Run evals
+        run: node evals/run.js ${{ inputs.agent && format('--agent {0}', inputs.agent) || '' }} --out evals/results/ci.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: legacy_prototype/backend/evals/results/ci.json

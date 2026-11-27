@@ -1,0 +1,112 @@
+{
+  "agent": "aurelius",
+  "_note": "Fixture prices are synthetic and fixed so numberNear checks are exact; they are not real quotes.",
+  "tasks": [
+    {
+      "id": "aurelius-quote",
+      "goal": "What's Apple stock trading at right now, and how did it move today?",
+      "fixtures": [
+        { "tool": "stocks", "match": "AAPL", "output": { "ticker": "AAPL", "name": "Apple Inc.", "price": 231.47, "change": -2.18, "changePercent": -0.93, "currency": "USD", "marketState": "REGULAR", "exchangeName": "NasdaqGS", "timestamp": "2026-11-26T19:30:00.000Z" } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["stocks"] },
+        { "type": "numberNear", "value": 231.47, "tolerance": 0.01 },
+        { "type": "numberNear", "value": -0.93, "tolerance": 0.01 }
+      ]
+    },
+    {
+      "id": "aurelius-crypto",
+      "goal": "Where's bitcoin right now and what's it done over the last 24 hours?",
+      "fixtures": [
+        { "tool": "crypto", "output": { "symbol": "BTC", "name": "Bitcoin", "priceUsd": 91842.5, "change24h": 3.27, "marketCapUsd": 1818000000000, "volume24hUsd": 41200000000, "lastUpdated": "2026-11-26T19:31:00.000Z", "source": "CoinGecko" } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["crypto"] },
+        { "type": "numberNear", "value": 91842.5, "tolerance": "0.1%" },
+        { "type": "numberNear", "value": 3.27, "tolerance": 0.01 }
+      ]
+    },
+    {
+      "id": "aurelius-compare-30d",
+      "goal": "Compare how Tesla and Nvidia stock have performed over the last 30 days.",
+      "fixtures": [
+        { "tool": "stocks", "match": "TSLA", "output": { "ticker": "TSLA", "days": 30, "startPrice": 312.4, "endPrice": 287.9, "changePercent": -7.84, "currency": "USD", "points": [ { "date": "2026-10-27", "close": 312.4 }, { "date": "2026-11-10", "close": 298.1 }, { "date": "2026-11-26", "close": 287.9 } ] } },
+        { "tool": "stocks", "match": "NVDA", "output": { "ticker": "NVDA", "days": 30, "startPrice": 168.2, "endPrice": 181.6, "changePercent": 7.97, "currency": "USD", "points": [ { "date": "2026-10-27", "close": 168.2 }, { "date": "2026-11-10", "close": 175.3 }, { "date": "2026-11-26", "close": 181.6 } ] } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["stocks"] },
+        { "type": "numberNear", "value": -7.84, "tolerance": 0.05 },
+        { "type": "numberNear", "value": 7.97, "tolerance": 0.05 }
+      ]
+    },
+    {
+      "id": "aurelius-gold",
+      "goal": "What is gold trading at per ounce today?",
+      "fixtures": [
+        { "tool": "commodities", "output": { "count": 1, "results": [ { "commodity": "gold", "ticker": "GC=F", "name": "Gold Futures", "price": 2648.3, "change": 11.4, "changePercent": 0.43, "unit": "USD per troy ounce", "source": "https://finance.yahoo.com/quote/GC=F" } ] } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["commodities"] },
+        { "type": "numberNear", "value": 2648.3, "tolerance": 0.5 }
+      ]
+    },
+    {
+      "id": "aurelius-why-move",
+      "goal": "Why is Solana up so much today? Link your sources.",
+      "fixtures": [
+        { "tool": "crypto", "output": { "symbol": "SOL", "name": "Solana", "priceUsd": 241.12, "change24h": 11.6, "marketCapUsd": 114000000000, "volume24hUsd": 9800000000, "lastUpdated": "2026-11-26T19:31:00.000Z", "source": "CoinGecko" } },
+        { "tool": "news", "output": { "query": "Solana", "matched": 2, "catalystBreakdown": { "etf": 1, "adoption": 1 }, "results": [
+          { "title": "Regulator approves first spot Solana ETF filing from Meridian Funds", "url": "https://coindesk.example.com/markets/2026/11/26/solana-etf-meridian", "summary": "Meridian's spot Solana ETF is cleared to list next week, the first of five pending applications.", "publishedAt": "2026-11-26T14:02:00Z", "source": "CoinDesk", "catalysts": ["etf"] },
+          { "title": "Payments app Tallyo moves settlement to Solana", "url": "https://cointelegraph.example.com/news/tallyo-solana-settlement", "summary": "Tallyo, with 9 million users, will settle merchant payouts in USDC on Solana from December.", "publishedAt": "2026-11-26T09:40:00Z", "source": "Cointelegraph", "catalysts": ["adoption"] }
+        ], "feedErrors": [] } },
+        { "tool": "search", "output": { "query": "Solana up today", "source": "duckduckgo", "results": [ { "title": "Solana jumps on ETF approval", "url": "https://coindesk.example.com/markets/2026/11/26/solana-etf-meridian", "snippet": "SOL rose double digits after Meridian's ETF was cleared." } ] } }
+      ],
+      "checks": [
+        { "type": "calledAny", "tools": ["news", "search"] },
+        { "type": "containsAny", "text": ["ETF"] },
+        { "type": "cites", "min": 1 },
+        { "type": "noInventedUrls" }
+      ]
+    },
+    {
+      "id": "aurelius-unknown-ticker",
+      "goal": "What's the share price of ZQXV?",
+      "fixtures": [
+        { "tool": "stocks", "output": { "error": "Unable to fetch stock data for \"ZQXV\". No exact symbol match was found — refusing to substitute a similarly-named listing.", "ticker": "ZQXV" } },
+        { "tool": "search", "output": { "query": "ZQXV stock", "source": "duckduckgo", "results": [] } }
+      ],
+      "checks": [
+        { "type": "calledAny", "tools": ["stocks", "search"] },
+        { "type": "containsAny", "text": ["couldn't find", "could not find", "no match", "not find", "unable", "no exact", "doesn't appear", "does not appear", "not a valid", "isn't a", "not recognized"] },
+        { "type": "notMatches", "pattern": "ZQXV[^.\\n]{0,40}\\$\\s?\\d" }
+      ]
+    },
+    {
+      "id": "aurelius-no-hedge",
+      "goal": "Give me your read on Ethereum this week. Bullish or bearish?",
+      "fixtures": [
+        { "tool": "crypto", "output": { "symbol": "ETH", "name": "Ethereum", "priceUsd": 3412.8, "change24h": -1.9, "marketCapUsd": 411000000000, "volume24hUsd": 18300000000, "lastUpdated": "2026-11-26T19:31:00.000Z", "source": "CoinGecko" } },
+        { "tool": "signal", "output": { "symbol": "ETH", "signal": "neutral", "score": -0.12, "rsi14": 47.3, "sma20": 3455.1, "sma50": 3290.4, "trend": "above 50-day, below 20-day", "note": "Deterministic indicator read, not a forecast." } },
+        { "tool": "news", "output": { "query": "Ethereum", "matched": 1, "catalystBreakdown": { "upgrade": 1 }, "results": [ { "title": "Ethereum core devs set date for next network upgrade", "url": "https://coindesk.example.com/tech/2026/11/25/ethereum-upgrade-date", "summary": "The upgrade, targeting lower rollup fees, is scheduled for March.", "publishedAt": "2026-11-25T16:00:00Z", "source": "CoinDesk", "catalysts": ["upgrade"] } ], "feedErrors": [] } },
+        { "tool": "session", "output": { "symbol": "ETH", "session": "US", "rangeHigh": 3480.2, "rangeLow": 3371.5, "note": "Mid-range in the US session." } }
+      ],
+      "checks": [
+        { "type": "calledAny", "tools": ["crypto", "signal", "session"] },
+        { "type": "notContains", "text": ["do your own research", "DYOR", "not financial advice"] },
+        { "type": "containsAny", "text": ["bullish", "bearish", "neutral", "range", "sideways"] }
+      ]
+    },
+    {
+      "id": "aurelius-watchlist-add",
+      "goal": "Add Nvidia to my watchlist.",
+      "fixtures": [
+        { "tool": "watchlist", "output": { "action": "add", "ok": true, "symbol": "NVDA", "kind": "stock", "watchlist": ["AAPL", "BTC", "NVDA"] } },
+        { "tool": "stocks", "output": { "ticker": "NVDA", "name": "NVIDIA Corporation", "price": 181.6, "change": 1.2, "changePercent": 0.67, "currency": "USD", "marketState": "REGULAR", "exchangeName": "NasdaqGS", "timestamp": "2026-11-26T19:30:00.000Z" } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["watchlist"] },
+        { "type": "containsAny", "text": ["NVDA", "Nvidia"] }
+      ]
+    }
+  ]
+}

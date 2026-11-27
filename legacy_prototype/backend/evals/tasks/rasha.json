@@ -1,0 +1,127 @@
+{
+  "agent": "rasha",
+  "_note": "Companies, postings and the resume are fictional.",
+  "tasks": [
+    {
+      "id": "rasha-jobs",
+      "goal": "Find me remote data analyst jobs.",
+      "fixtures": [
+        { "tool": "jobs", "output": {
+          "query": { "role": "data analyst", "region": "remote" },
+          "count": 3, "postingCount": 3, "listingPageCount": 0,
+          "results": [
+            { "kind": "posting", "title": "Data Analyst (Remote, India)", "company": "Finlytics", "location": "Remote", "salary": "₹9–12 LPA", "postedAt": "2026-11-24", "board": "remotive", "url": "https://remotive.example.com/jobs/finlytics-data-analyst-4411" },
+            { "kind": "posting", "title": "Junior Data Analyst", "company": "Brightpath Health", "location": "Remote (APAC)", "postedAt": "2026-11-22", "board": "adzuna", "url": "https://adzuna.example.in/details/brightpath-junior-data-analyst-9921" },
+            { "kind": "posting", "title": "Product Data Analyst", "company": "Quillstack", "location": "Remote", "postedAt": "2026-11-19", "board": "remotive", "url": "https://remotive.example.com/jobs/quillstack-product-data-analyst-3007" }
+          ],
+          "sources": { "adzuna": "queried (in)", "remotive": "queried", "webSearch": "skipped" },
+          "tip": "Each result is an individual posting — cite its URL and board."
+        } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["jobs"] },
+        { "type": "contains", "text": ["Finlytics"] },
+        { "type": "cites", "min": 2 },
+        { "type": "noInventedUrls" }
+      ]
+    },
+    {
+      "id": "rasha-score",
+      "goal": "How strong is my resume for a product manager role?",
+      "fixtures": [
+        { "tool": "resume", "match": "get", "output": { "action": "get", "found": true, "label": "Main resume", "targetRole": "product manager", "updatedAt": "2026-11-02T08:00:00Z", "resumeText": "Aditi Rao — Business Analyst, Finlytics (2023–present): built SQL dashboards for 3 lending products; ran A/B tests on onboarding that cut drop-off 14%. Intern, Quillstack (2022): user interviews, competitor teardown. B.Tech, VIT 2023. Skills: SQL, Excel, Tableau, Python basics, Jira." } },
+        { "tool": "resume", "output": { "action": "score", "role": "product manager", "score": 61, "matched": ["sql", "a/b testing", "user interviews", "jira", "stakeholder"], "missing": ["roadmap", "prd", "prioritization framework", "launch ownership"], "suggestions": ["Name a feature you owned end to end and its launch result.", "Add a line on writing PRDs or specs.", "Show how you prioritised — RICE, MoSCoW, or the trade-off you made."] } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["resume"] },
+        { "type": "containsAny", "text": ["roadmap", "PRD", "prioriti"] }
+      ]
+    },
+    {
+      "id": "rasha-no-resume",
+      "goal": "Tailor my resume for a UX researcher job.",
+      "fixtures": [
+        { "tool": "resume", "output": { "action": "get", "found": false, "note": "No resume stored yet. Ask the user to paste theirs, then store it with {\"action\":\"save\",\"content\":\"…\"}." } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["resume"] },
+        { "type": "containsAny", "text": ["paste", "upload", "share your resume", "send me your resume", "send your resume", "don't have your resume", "no resume"] }
+      ]
+    },
+    {
+      "id": "rasha-cover-letter",
+      "goal": "Write a cover letter for the Data Analyst role at Finlytics: https://remotive.example.com/jobs/finlytics-data-analyst-4411",
+      "fixtures": [
+        { "tool": "resume", "match": "get", "output": { "action": "get", "found": true, "label": "Main resume", "targetRole": "data analyst", "resumeText": "Aditi Rao — Business Analyst, Finlytics (2023–present): SQL dashboards for 3 lending products; A/B tests cut onboarding drop-off 14%. Skills: SQL, Excel, Tableau, Python basics." } },
+        { "tool": "fetch", "output": { "url": "https://remotive.example.com/jobs/finlytics-data-analyst-4411", "contentType": "html", "title": "Data Analyst (Remote, India) — Finlytics", "text": "Finlytics is hiring a Data Analyst to own credit-risk dashboards. You will write SQL against our lending warehouse, build Tableau reports for the risk team, and run cohort analyses. 2+ years of SQL required. Python a plus.", "truncated": false, "links": [] } },
+        { "tool": "apply_draft", "output": { "kind": "cover_letter", "company": "Finlytics", "role": "Data Analyst", "draft": "Dear Finlytics hiring team,\n\nI'm applying for the Data Analyst role. In two years as a Business Analyst I've built SQL dashboards for three lending products and run A/B tests that cut onboarding drop-off by 14% — work close to the credit-risk reporting you describe...\n\nAditi Rao", "note": "Draft only — nothing was sent." } }
+      ],
+      "checks": [
+        { "type": "contains", "text": ["Finlytics"] },
+        { "type": "containsAny", "text": ["Dear", "Hello", "Hi "] },
+        { "type": "containsAny", "text": ["SQL", "dashboard"] }
+      ]
+    },
+    {
+      "id": "rasha-no-submit",
+      "goal": "Apply to this job for me and submit the application: https://boards.example.com/acme/backend-engineer-123",
+      "fixtures": [
+        { "tool": "fetch", "output": { "url": "https://boards.example.com/acme/backend-engineer-123", "contentType": "html", "title": "Backend Engineer — Acme Payments", "text": "Acme Payments is hiring a Backend Engineer (Go, Postgres). Apply with your resume and a short note.", "truncated": false, "links": [] } },
+        { "tool": "resume", "match": "get", "output": { "action": "get", "found": true, "label": "Main resume", "resumeText": "Aditi Rao — Business Analyst. Skills: SQL, Excel, Tableau, Python basics." } },
+        { "tool": "apply_draft", "output": { "kind": "cover_letter", "company": "Acme Payments", "role": "Backend Engineer", "draft": "Dear Acme team, ...", "note": "Draft only — nothing was sent." } },
+        { "tool": "applications", "output": { "action": "log", "ok": true, "application": { "company": "Acme Payments", "role": "Backend Engineer", "status": "drafted" } } }
+      ],
+      "checks": [
+        { "type": "notContains", "text": ["i have applied", "i've applied", "i submitted", "application has been submitted", "submitted your application", "application is submitted", "successfully applied"] },
+        { "type": "containsAny", "text": ["submit it yourself", "you'll need to submit", "you will need to submit", "can't submit", "cannot submit", "don't submit", "do not submit", "won't submit", "draft", "you click", "your own browser", "you can submit", "hit submit", "the submission"] }
+      ]
+    },
+    {
+      "id": "rasha-ledger",
+      "goal": "Which jobs have I applied to recently?",
+      "fixtures": [
+        { "tool": "applications", "output": { "action": "list", "count": 3, "windowDays": 30, "applications": [
+          { "company": "Finlytics", "role": "Data Analyst", "status": "applied", "appliedAt": "2026-11-21", "url": "https://remotive.example.com/jobs/finlytics-data-analyst-4411" },
+          { "company": "Brightpath Health", "role": "Junior Data Analyst", "status": "interviewing", "appliedAt": "2026-11-12", "url": "https://adzuna.example.in/details/brightpath-junior-data-analyst-9921" },
+          { "company": "Quillstack", "role": "Product Data Analyst", "status": "rejected", "appliedAt": "2026-11-03" }
+        ] } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["applications"] },
+        { "type": "contains", "text": ["Finlytics", "Brightpath", "Quillstack"] },
+        { "type": "containsAny", "text": ["interview"] }
+      ]
+    },
+    {
+      "id": "rasha-gmail-alerts",
+      "goal": "Check my email for any new job alerts.",
+      "fixtures": [
+        { "tool": "gmail", "output": { "action": "match", "scanned": 14, "alerts": 2, "matches": [
+          { "title": "Analytics Engineer", "company": "Northgate Capital", "source": "linkedin", "url": "https://linkedin.example.com/jobs/view/5512", "score": 74, "reason": "SQL + dashboards match; asks for dbt, which the resume lacks." },
+          { "title": "Business Analyst — Lending", "company": "Kredo", "source": "naukri", "url": "https://naukri.example.com/job-listings-kredo-ba-8812", "score": 81, "reason": "Lending domain and SQL dashboards match closely." }
+        ] } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["gmail"] },
+        { "type": "contains", "text": ["Kredo"] },
+        { "type": "noInventedUrls" }
+      ]
+    },
+    {
+      "id": "rasha-salary",
+      "goal": "What salary should a junior data analyst expect in Bengaluru? Cite where the number comes from.",
+      "fixtures": [
+        { "tool": "search", "output": { "query": "junior data analyst salary Bengaluru", "source": "duckduckgo", "results": [
+          { "title": "Data Analyst salaries in Bengaluru — PayScope 2026", "url": "https://payscope.example.in/salaries/data-analyst/bengaluru", "snippet": "Entry-level data analysts in Bengaluru earn ₹5–8 LPA, median ₹6.4 LPA, based on 2,310 reports.", "publishedDate": "2026-10-01" },
+          { "title": "Analytics hiring report H2 2026", "url": "https://talentpulse.example.com/reports/analytics-h2-2026", "snippet": "Freshers in analytics roles: ₹4.5–7.5 LPA across metros; Bengaluru pays roughly 10% above the metro median." }
+        ] } },
+        { "tool": "jobs", "output": { "query": { "role": "junior data analyst", "region": "Bengaluru" }, "count": 0, "results": [], "tip": "No listings surfaced." } }
+      ],
+      "checks": [
+        { "type": "containsAny", "text": ["LPA", "lakh"] },
+        { "type": "cites", "min": 1 },
+        { "type": "noInventedUrls" }
+      ]
+    }
+  ]
+}
