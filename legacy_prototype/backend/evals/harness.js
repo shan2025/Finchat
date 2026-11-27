@@ -214,6 +214,10 @@ function loadHarness({ agents, live = false, runInference = null } = {}) {
         promptTokens: (out && out.promptTokens) || 0,
         completionTokens: (out && out.completionTokens) || 0,
         cachedTokens: (out && out.cachedTokens) || 0,
+        // The model's own reply, bounded. A failing task keeps its last one in
+        // the report, so an intermittent malformation can be diagnosed from the
+        // run that showed it instead of waiting for it to recur.
+        raw: out && typeof out.content === 'string' ? out.content.slice(0, 6000) : null,
         ms: Date.now() - started
       });
       return out;
@@ -313,6 +317,7 @@ function loadHarness({ agents, live = false, runInference = null } = {}) {
       iterations: row ? row.iterations_used : null,
       provider: result && result.provider, model: result && result.model,
       protocol: (result && result.protocol) || null,
+      lastRaw: state.inferenceCalls.length ? state.inferenceCalls[state.inferenceCalls.length - 1].raw : null,
       ms: Date.now() - started
     };
   }

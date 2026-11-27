@@ -196,7 +196,8 @@ async function main() {
         provider: run.provider, model: run.model, protocol: run.protocol,
         // Outputs are kept so --rescore can re-run checks like `cites` later.
         toolCalls: run.toolCalls.map(c => ({ tool: c.tool, input: c.input, outcome: c.outcome, fixture: c.fixture ?? null, output: c.output })),
-        response: run.response
+        response: run.response,
+        ...(verdict.pass ? {} : { lastRaw: run.lastRaw })
       });
       const mark = verdict.pass ? 'PASS' : 'FAIL';
       const why = run.error ? `error: ${run.error}` : failed.map(f => `${f.type}: ${f.detail}`).join('; ');
