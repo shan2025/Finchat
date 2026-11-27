@@ -193,7 +193,7 @@ async function main() {
         id: task.id, agent: task.agent, rep, pass: verdict.pass,
         checks: verdict.results, error: run.error, completionReason: run.completionReason,
         tokens: run.tokens, cachedTokens: run.cachedTokens, iterations: run.iterations, ms: run.ms,
-        provider: run.provider, model: run.model, protocol: run.protocol,
+        provider: run.provider, model: run.model, protocol: run.protocol, compactions: run.compactions,
         // Outputs are kept so --rescore can re-run checks like `cites` later.
         toolCalls: run.toolCalls.map(c => ({ tool: c.tool, input: c.input, outcome: c.outcome, fixture: c.fixture ?? null, output: c.output })),
         response: run.response,

@@ -395,6 +395,13 @@ function renderNativeToolTurns(toolResults) {
     const turn = toolResults[i].turn;
     const group = [];
     do { group.push(i); i++; } while (i < toolResults.length && turn !== undefined && toolResults[i].turn === turn);
+    // A compaction summary (Compaction.js) answers no call the model made, so
+    // it is not dressed up as one: it goes in as a user-turn note, still
+    // inside its <tool_result trust="web"> block.
+    if (toolResults[group[0]].tool === 'compaction') {
+      out.push({ role: 'user', content: `[FinChat] Earlier tool results, summarised to fit the context:\n${blocks[group[0]]}` });
+      continue;
+    }
     out.push({
       role: 'assistant',
       content: '',

@@ -474,8 +474,12 @@ test.describe('the loop on native turns', () => {
     const out = await h.core.run({ goal: 'g', userId: 'u1', agentName: 'aurelius' });
     assert.equal(out.response, 'planned');
     const results = h.calls.contexts[1].results;
-    assert.deepEqual(results.map(r => [r.callId || null, r.tool]),
-      [['d1', 'crypto'], ['p1', 'make_plan'], [null, 'stocks'], [null, 'news']]);
+    assert.deepEqual(results.map(r => r.tool), ['crypto', 'make_plan', 'stocks', 'news']);
+    assert.deepEqual(results.slice(0, 2).map(r => r.callId), ['d1', 'p1']);
+    // Plan steps answer no model call; the transcript stamps them a permanent id
+    // before the next turn renders, so they are stable from then on.
+    assert.match(results[2].callId, /^call_s\d+$/);
+    assert.notEqual(results[2].callId, results[3].callId);
     assert.match(results[0].result.error, /NOT RUN/);
     assert.equal(results[2].turn, results[3].turn, 'plan steps form one group');
   });

@@ -896,7 +896,11 @@ const TOOL_TRUST = {
   stocks: 'provider', crypto: 'provider', forex: 'provider', commodities: 'provider',
   analytics: 'provider',
   bash: 'system', file_read: 'system', file_write: 'system', file_edit: 'system',
-  glob: 'system', diagnostics: 'system', system_status: 'system'
+  glob: 'system', diagnostics: 'system', system_status: 'system',
+  // A compaction summary (Compaction.js) is a model's restatement of earlier
+  // results, web pages among them. It inherits the least trusted of its
+  // sources, and there is no cheap way to know which those were — so: web.
+  compaction: 'web'
 };
 
 /** @returns {'web'|'provider'|'account'|'system'} */

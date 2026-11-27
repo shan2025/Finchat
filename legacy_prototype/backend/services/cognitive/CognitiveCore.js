@@ -4,6 +4,9 @@ const { reason, reasonNative } = require('./ReasoningEngine');
 const { executeTool } = require('./ToolManager');
 const { toolDefinitions, MAKE_PLAN, MAX_CALLS_PER_TURN } = require('./nativeTools');
 const { cachedDiscount } = require('./tokenBudget');
+const { createTranscript } = require('./Transcript');
+const { compactIfNeeded } = require('./Compaction');
+const { executionMessageRepository } = require('../../repositories/ExecutionMessageRepository');
 const { plan: generatePlan } = require('./PlanningEngine');
 const { resolveStepInput } = require('./planReferences');
 const { retrieveEnrichedContext, appendToScratchpad } = require('./MemoryService');
@@ -305,6 +308,13 @@ async function _runWithinStallClock({
   }
   // Contest-awareness: enrol this lane so the competing lanes can see it live.
   if (raceId) RaceState.register(raceId, execId, agentName);
+
+  // The run's durable transcript (execution_messages, migration 066). The loop
+  // still works from accumulatedToolResults; this saves each turn as it ends.
+  const transcript = createTranscript({ executionId: execId, repository: executionMessageRepository });
+  transcript.goal(goal);
+  let lastTurnMeta = null;   // the finished turn's thought and cost, saved with its results
+  let compactions = 0;
   // agentId (not just the display name) so tools that write agent-owned rows —
   // `mission` assigns a standing task to whoever is speaking — record the id the
   // router will later match, and missionId so work done inside a scheduled run
@@ -433,7 +443,43 @@ async function _runWithinStallClock({
       LOOP_SAFETY_NET
     );
 
+    // Save what the previous turn added before anything else happens.
+    const recordTurn = () => {
+      transcript.results(accumulatedToolResults, lastTurnMeta || {});
+      lastTurnMeta = null;
+    };
+
     for (let i = 0; i < iterationCeiling; i++) {
+      recordTurn();
+
+      // 3-pre. Compaction: once the results outgrow the context, the oldest are
+      // replaced by one summary (Compaction.js). The summary call is real spend,
+      // so it is charged to the run like a reasoning turn.
+      const compactedRun = await compactIfNeeded(accumulatedToolResults, {
+        goal,
+        summarize: async (messages) => {
+          const { runInference } = require('../inference');
+          const out = await runInference({
+            messages, temperature: 0, workload: 'extraction', feature: 'compaction',
+            userId, agentId: agentName
+          });
+          await incrementUsage(execId, {
+            tokens: out.tokens || 0, promptTokens: out.promptTokens || 0, completionTokens: out.completionTokens || 0
+          });
+          tokenDiscount += cachedDiscount(out);
+          return out.content;
+        }
+      });
+      if (compactedRun.compaction) {
+        const c = compactedRun.compaction;
+        accumulatedToolResults.splice(0, accumulatedToolResults.length, ...compactedRun.entries);
+        transcript.compacted(accumulatedToolResults);
+        compactions++;
+        await logPhase(execId, 'compacting', stepNumber, {
+          replaced: c.replaced, charsBefore: c.charsBefore, sources: c.result.sources.length, degraded: !!c.result.degraded
+        }, new Date());
+      }
+
       // 3a. Budget check BEFORE anything is spent on this turn — and, crucially,
       // the decision to stop is taken here rather than after the LLM call. The
       // old ordering read the budget, spent a full reasoning turn, incremented,
@@ -608,6 +654,7 @@ async function _runWithinStallClock({
       });
       const turnDiscount = cachedDiscount(result);
       tokenDiscount += turnDiscount;
+      lastTurnMeta = { thought: result.action.thought || null, tokens: result.tokens || 0, cachedTokens: result.cachedTokens || 0 };
       const spent = evaluateBudget(usage, undefined, { tokenDiscount });
       // Both in budget terms, so the write reserve and the fuel gauge measure
       // the same thing the ceiling does.
@@ -654,6 +701,8 @@ async function _runWithinStallClock({
           timestamp: new Date().toISOString()
         });
 
+        recordTurn();
+        await transcript.flush();
         return {
           executionId: execId,
           status: 'waiting',
@@ -971,6 +1020,9 @@ async function _runWithinStallClock({
         console.warn(`⚠️ Could not create approval notification: ${notifErr.message}`);
       }
       const waitingResponse = `I've prepared an action that needs your approval before I proceed: tool "${pendingApproval.tool}". Approve or reject it from your notifications / the Operations page, and I'll continue.`;
+      // The parked run's transcript must be complete: it is what a resume reads.
+      recordTurn();
+      await transcript.flush();
       return {
         executionId: execId,
         response: waitingResponse,
@@ -987,13 +1039,23 @@ async function _runWithinStallClock({
       completionReason = 'error';
     }
 
+    // The final turn's results (if any) and the answer close the transcript.
+    const answerMeta = lastTurnMeta || {};
+    transcript.results(accumulatedToolResults, {});
+    lastTurnMeta = null;
+    transcript.answer(finalResponse, answerMeta);
+    await transcript.flush();
+
     // Which protocol each turn actually ran on — the measure of how often a
-    // native turn had to fall back (Sprint AD, Phase 6). Best-effort, like the
-    // routing stamp above.
-    if (nativeOn) {
+    // native turn had to fall back (Sprint AD, Phase 6) — and how often the
+    // context had to be compacted. Best-effort, like the routing stamp above.
+    if (nativeOn || compactions > 0) {
       query(
         `UPDATE executions SET metrics = COALESCE(metrics, '{}'::jsonb) || $1::jsonb WHERE execution_id = $2`,
-        [JSON.stringify({ protocol: { native: nativeTurns, json: jsonTurns } }), execId]
+        [JSON.stringify({
+          ...(nativeOn ? { protocol: { native: nativeTurns, json: jsonTurns } } : {}),
+          ...(compactions > 0 ? { compactions } : {})
+        }), execId]
       ).catch(() => { /* telemetry must not fail the run */ });
     }
 
@@ -1035,6 +1097,7 @@ async function _runWithinStallClock({
       provider: lastProvider,
       model: lastModel,
       protocol: { native: nativeTurns, json: jsonTurns },
+      compactions,
       responseReadyAt,
       // Claude-style citations: the web/data sources the agent actually consulted.
       sources: extractSources(accumulatedToolResults),
@@ -1048,6 +1111,8 @@ async function _runWithinStallClock({
 
   } catch (err) {
     console.error(`❌ CognitiveCore.run() error for ${execId}:`, err.message);
+    // Keep what the run did before it failed; the repository never throws.
+    await transcript.flush();
     brainStream.error({ executionId: execId, userId, message: err.message, atMs: Date.now() - t0 });
     if (raceId) RaceState.update(raceId, execId, { done: true });
     try {

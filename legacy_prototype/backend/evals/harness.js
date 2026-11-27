@@ -317,6 +317,7 @@ function loadHarness({ agents, live = false, runInference = null } = {}) {
       iterations: row ? row.iterations_used : null,
       provider: result && result.provider, model: result && result.model,
       protocol: (result && result.protocol) || null,
+      compactions: (result && result.compactions) || 0,
       lastRaw: state.inferenceCalls.length ? state.inferenceCalls[state.inferenceCalls.length - 1].raw : null,
       ms: Date.now() - started
     };

@@ -1,6 +1,6 @@
 # Sprint AD — Harness-grade agent runtime
 
-**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phases 2–7 planned
+**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction; migration 066 not yet run on production). Phases 3–7 planned
 **Written:** 2026-11-27, against `d7876b8`
 
 ---
@@ -316,6 +316,38 @@ shows what the model actually saw.
 missions 25), still under the row's own budget. This raises real inference spend
 (the comment at `CognitiveCore.js:400` says so), so it's switched on separately,
 after Phase 2's numbers are in. See §5.
+
+**Built 2026-11-27. Migration 066 has NOT been run on production.**
+
+- `migrations/1720000000066_execution-messages.js`: one row per message, roles
+  `user | assistant | tool | summary`, with `turn`, `tokens` and `cached_tokens`
+  columns, PK `(execution_id, seq)`, cascade on execution delete, RLS on.
+  Verified on PGlite with every migration applied, and the down migration
+  checked.
+- `repositories/ExecutionMessageRepository.js`: one multi-row INSERT per turn,
+  `ON CONFLICT DO NOTHING`. It never throws: until the migration runs, writes
+  fail quietly (logged once) and runs are unaffected.
+- `services/cognitive/Transcript.js`: saves the goal, each turn's tool calls and
+  results grouped by turn, compaction summaries and the answer. Writes are
+  queued in order and awaited before the run returns, parks or fails. It stamps
+  a permanent id on any result that arrived without one (JSON turns, plan
+  steps), so ids stay stable after compaction shortens the list.
+- `services/cognitive/Compaction.js`: past `COMPACT_AT_CHARS` (24,000) of
+  results, everything except the newest 3 turn groups is summarised on the
+  `extraction` route. URLs are kept by regex rather than trusted to the summary.
+  If the call fails, a plain digest stands in. The summary is charged to the
+  run, labelled trust `web`, and rendered as a user-turn note (native) or one
+  more block (JSON), never as a fake tool call.
+
+Deferred from this phase:
+- **Moving contest notes and route hints** to the end of the prompt. They only
+  appear in multi-agent races, and in JSON mode a system note can't follow user
+  turns.
+- **Per-workload iteration ceilings.** Still a separate spend decision (§6,
+  decision 1).
+- **Reading the transcript back.** Until Phase 3 nothing reads
+  `execution_messages`; the loop still prompts from its in-memory list, which is
+  the same data.
 
 ### Phase 3 — Real resume
 
