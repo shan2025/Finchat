@@ -388,6 +388,7 @@ async function reason({ messages, temperature = 0.7, model = null, workload = 'c
       // a turn was context re-read versus text produced. See migration 031.
       promptTokens: firstResult.promptTokens || 0,
       completionTokens: firstResult.completionTokens || 0,
+      cachedTokens: firstResult.cachedTokens || 0,
       retried: false,
       fallback: false
     };
@@ -413,6 +414,7 @@ async function reason({ messages, temperature = 0.7, model = null, workload = 'c
       tokens: firstResult.tokens || 0,
       promptTokens: firstResult.promptTokens || 0,
       completionTokens: firstResult.completionTokens || 0,
+      cachedTokens: firstResult.cachedTokens || 0,
       retried: false,
       fallback: false
     };
@@ -457,6 +459,7 @@ async function reason({ messages, temperature = 0.7, model = null, workload = 'c
         // retry visible instead of hiding inside the total.
         promptTokens: (firstResult.promptTokens || 0) + (retryResult.promptTokens || 0),
         completionTokens: (firstResult.completionTokens || 0) + (retryResult.completionTokens || 0),
+        cachedTokens: (firstResult.cachedTokens || 0) + (retryResult.cachedTokens || 0),
         retried: true,
         fallback: false
       };
@@ -508,6 +511,7 @@ async function reason({ messages, temperature = 0.7, model = null, workload = 'c
     tokens: firstResult.tokens || 0,
     promptTokens: firstResult.promptTokens || 0,
     completionTokens: firstResult.completionTokens || 0,
+    cachedTokens: firstResult.cachedTokens || 0,
     retried: true,
     // A recovered report is a real answer — let CognitiveCore record it as
     // 'natural' so the mission delivers it instead of an "error" notification.
@@ -548,6 +552,7 @@ async function reasonNative({ messages, tools, toolChoice = 'auto', temperature 
     tokens: result.tokens || 0,
     promptTokens: result.promptTokens || 0,
     completionTokens: result.completionTokens || 0,
+    cachedTokens: result.cachedTokens || 0,
     retried: false,
     fallback: false,
     protocol: 'native'

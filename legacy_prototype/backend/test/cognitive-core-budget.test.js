@@ -486,6 +486,27 @@ test.describe('the reasoning loop stops at its ceiling', () => {
     assert.equal(out.response, 'here you go');
   });
 
+  // --- Cached tokens count at a discount (tokenBudget.js) --------------------
+
+  test('cached prompt tokens count at a tenth against the token ceiling', async () => {
+    // 4,000-token turns against 10,000: at full weight the third turn is the
+    // last. With 3,600 of each turn cached, a turn costs 760 in budget terms,
+    // so the run is stopped by its iteration ceiling instead.
+    const h = buildCore({
+      reason: async (i) => ({ action: { thought: `turn ${i}`, action: 'think' }, tokens: 4000, cachedTokens: 3600, provider: 'fake', model: 'fake' }),
+    });
+    await h.core.run({ goal: 'g', userId: 'u1', budget: { maxTokens: 10000, maxIterations: 5 } });
+    const row = h.repo.only();
+    assert.equal(h.calls.reason.length, 5, 'all five iterations ran');
+    assert.equal(row.tokens_used, 20000, 'the row keeps the raw total');
+  });
+
+  test('without cache figures the ceiling behaves exactly as before', async () => {
+    const h = buildCore({ reason: neverResponds(3000) });
+    await h.core.run({ goal: 'g', userId: 'u1', budget: { maxTokens: 5000 } });
+    assert.equal(h.calls.reason.length, 2);
+  });
+
   test('an explicit zero budget is not silently replaced by the default', async () => {
     // The override was applied on truthiness, so a caller asking for 0 got 8.
     const h = buildCore({ reason: neverResponds() });
@@ -517,6 +538,18 @@ test.describe('resumeExecution re-enters the loop under the remaining budget', (
     assert.equal(continuation.max_tokens, 4000);    // 5000 - 1000
 
     assert.equal(h.repo.get('exec_original').current_state, 'completed');
+  });
+
+  test('the cached discount a parked run recorded carries into what is left', async () => {
+    // 4,800 raw tokens of a 5,000 ceiling, 3,600 of them discounted while the
+    // run was going: 1,200 counted, 3,800 left — not the 200 a raw read gives.
+    const h = buildCore({
+      reason: async () => ({ action: { action: 'respond', response: 'done' }, tokens: 5 }),
+      seed: [waitingRow({ tokens_used: 4800, metrics: { tokenDiscount: 3600 } })],
+    });
+    await h.core.resumeExecution('exec_original', { userId: 'u1' });
+    const [continuation] = h.repo.minted();
+    assert.equal(continuation.max_tokens, 3800);
   });
 
   test('a spent budget refuses to resume instead of granting a new one', async () => {

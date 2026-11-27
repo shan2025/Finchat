@@ -1,6 +1,6 @@
 # Sprint AD — Harness-grade agent runtime
 
-**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in: over three runs each, native passes 46/48 against JSON's 47.3 on average and spends 12% fewer new tokens but 31% more in total. Two open items before it becomes the default (see Phase 1). Phases 2–7 planned
+**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phases 2–7 planned
 **Written:** 2026-11-27, against `d7876b8`
 
 ---
@@ -253,10 +253,29 @@ is otherwise at parity, but two things come first:
    first; native 27/27, JSON 25/27. Both JSON misses are `rasha-salary`
    declining to link the fixture's `example.*` sources as placeholders, a
    limit of fictional test data rather than of the change.
-2. A decision on budgets. Native's total tokens are +31%, and the ceilings count
-   cached tokens, so native runs stop sooner. Either raise native ceilings by
-   that margin or count cached tokens at a discount. It is a cost-policy
-   choice, not an engineering one.
+2. ~~A decision on budgets.~~ **Decided: cached tokens count at a discount.**
+   `services/cognitive/tokenBudget.js` counts a cached prompt token at 0.1 of a
+   new one against the ceiling (`CACHED_TOKEN_BUDGET_WEIGHT`). That's above
+   DeepSeek's listed ~2–3% price ratio on purpose: ceilings also bound context
+   size and latency. It applies to every run, both protocols. The row's
+   `tokens_used` stays the raw total for telemetry; `evaluateBudget` takes a
+   `tokenDiscount`, and a parked run records its discount so a resume gets the
+   same headroom.
+
+   Measured right after (one run each, 49 tasks): JSON 48/49, native 48/49.
+   New tokens 47,998 and 45,932, both inside the range of the earlier runs, and
+   no eval run hit a budget ceiling before or after. The eval tasks are small
+   next to the ceilings (20–60k), so the discount shows up in long missions,
+   not in this suite.
+
+**Seen in these runs, still open:**
+- **An answer cut off at "**Show the shape.**" came back once more** (JSON,
+  `feynman-sourced`, after the parser fix). It didn't reproduce in four
+  targeted runs. Eval reports now keep the model's last raw reply for every
+  failing task, so the next occurrence can be diagnosed.
+- **Native Rasha rewrote a fixture link** from `remotive.example.com` to
+  `remotive.com`, a URL no tool returned. Once seen; worth watching, because
+  a corrected-looking link is harder to spot than an invented one.
 
 ### Phase 2 — Transcript and long runs
 

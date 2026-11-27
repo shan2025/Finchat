@@ -3,6 +3,7 @@ const { buildContext } = require('./ContextBuilder');
 const { reason, reasonNative } = require('./ReasoningEngine');
 const { executeTool } = require('./ToolManager');
 const { toolDefinitions, MAKE_PLAN, MAX_CALLS_PER_TURN } = require('./nativeTools');
+const { cachedDiscount } = require('./tokenBudget');
 const { plan: generatePlan } = require('./PlanningEngine');
 const { resolveStepInput } = require('./planReferences');
 const { retrieveEnrichedContext, appendToScratchpad } = require('./MemoryService');
@@ -377,6 +378,10 @@ async function _runWithinStallClock({
     // so far — a flat percentage of a small ceiling (15% of 15000 = 2250) did
     // not come close, and the "funded" wrap-up blew the budget writing itself.
     let maxTurnTokens = 0;
+    // Cached prompt tokens the ceiling does not count in full, summed over the
+    // run (tokenBudget.js). The row's tokens_used stays the raw total; every
+    // budget check below subtracts this.
+    let tokenDiscount = 0;
 
     // Sprint X Stage 2 — explainability: which memories/graph nodes fed this answer
     const traceConcepts = new Map();
@@ -435,7 +440,7 @@ async function _runWithinStallClock({
       // and only then acted on the by-then-stale verdict: the turn that first
       // saw the breach was itself charged to the budget it had already broken.
       // That is the token overshoot visible across the live rows.
-      const verdict = await checkBudget(execId, Date.now() - stalledMs());
+      const verdict = await checkBudget(execId, Date.now() - stalledMs(), { tokenDiscount });
 
       // Iterations are the loop's own currency: once they are gone there is no
       // turn left to spend, not even a wrap-up one. (The loop bound above
@@ -580,7 +585,8 @@ async function _runWithinStallClock({
         // tokens went instead of only the total.
         tokens: result.tokens || 0,
         promptTokens: result.promptTokens || 0,
-        completionTokens: result.completionTokens || 0
+        completionTokens: result.completionTokens || 0,
+        cachedTokens: result.cachedTokens || 0
       }, thinkStart);
       logs.push(logEntry);
 
@@ -600,9 +606,13 @@ async function _runWithinStallClock({
         // context work — see migration 032.
         contextCharsSaved: ctxStats.charsSaved || 0
       });
-      const spent = evaluateBudget(usage);
-      maxTurnTokens = Math.max(maxTurnTokens, Number(result.tokens) || 0);
-      liveTokens = Number(usage.tokens_used) || liveTokens;
+      const turnDiscount = cachedDiscount(result);
+      tokenDiscount += turnDiscount;
+      const spent = evaluateBudget(usage, undefined, { tokenDiscount });
+      // Both in budget terms, so the write reserve and the fuel gauge measure
+      // the same thing the ceiling does.
+      maxTurnTokens = Math.max(maxTurnTokens, (Number(result.tokens) || 0) - turnDiscount);
+      liveTokens = Math.max(0, (Number(usage.tokens_used) || 0) - tokenDiscount) || liveTokens;
       brainStream.step({ executionId: execId, userId, reason: result.action.thought, atMs: Date.now() - t0, tokensUsed: liveTokens });
 
       // This turn ran on the reserve, so the run has now had its one funded
@@ -739,7 +749,7 @@ async function _runWithinStallClock({
           // "Budget exceeded during plan execution." as the day's brief. Stop
           // researching, but hand what we have to the synthesis pass; only a run
           // that gathered nothing at all has no report to write.
-          const stepBudget = await checkBudget(execId, Date.now() - stalledMs());
+          const stepBudget = await checkBudget(execId, Date.now() - stalledMs(), { tokenDiscount });
           if (stepBudget.breached) {
             if (accumulatedToolResults.length && !synthesisDone) {
               missingSources = planResult.plan.steps
@@ -935,6 +945,15 @@ async function _runWithinStallClock({
     // POST /api/executions/:id/approve re-runs with the tool whitelisted.
     if (pendingApproval) {
       await updateState(execId, STATES.WAITING, { waitReason: WAIT_REASONS.HUMAN_APPROVAL });
+      // resumeExecution sizes the continuation from this row, so it needs the
+      // cached discount too, or a well-cached run is refused a resume it can
+      // afford. Best-effort: without it the resume is merely conservative.
+      if (tokenDiscount > 0) {
+        await query(
+          `UPDATE executions SET metrics = COALESCE(metrics, '{}'::jsonb) || $1::jsonb WHERE execution_id = $2`,
+          [JSON.stringify({ tokenDiscount }), execId]
+        ).catch(() => {});
+      }
       await logPhase(execId, 'waiting', stepNumber, {
         reason: 'human_approval',
         pendingTool: pendingApproval.tool,
@@ -984,7 +1003,10 @@ async function _runWithinStallClock({
     });
     brainStream.done({
       executionId: execId, userId, completionReason,
-      tokensUsed: (completed && completed.tokens_used) || liveTokens, atMs: Date.now() - t0
+      // Fuel against the cap, in the same terms the ceiling uses.
+      tokensUsed: completed && completed.tokens_used != null
+        ? Math.max(0, completed.tokens_used - tokenDiscount) : liveTokens,
+      atMs: Date.now() - t0
     });
     if (raceId) RaceState.update(raceId, execId, { evidence: extractSources(accumulatedToolResults).length, fuel: liveTokens, done: true });
 
@@ -1069,10 +1091,17 @@ async function resumeExecution(executionId, { userId = 'system', modifiedParamet
   // an execution parked on a human approval can sit for hours without spending
   // any compute; charging that to the resumption would make every approval
   // impossible to resume. The countable ceilings do carry.
+  // Tokens in budget terms: the parked run recorded the cached share that did
+  // not count against its ceiling (tokenBudget.js), so the same share does not
+  // count against what is left.
+  const metrics = typeof execution.metrics === 'string'
+    ? (() => { try { return JSON.parse(execution.metrics); } catch { return {}; } })()
+    : (execution.metrics || {});
+  const parkedDiscount = Math.max(0, Number(metrics.tokenDiscount) || 0);
   const remainingBudget = {
     maxIterations: execution.max_iterations - execution.iterations_used,
     maxToolCalls: execution.max_tool_calls - execution.tool_calls_used,
-    maxTokens: execution.max_tokens - execution.tokens_used
+    maxTokens: execution.max_tokens - Math.max(0, execution.tokens_used - parkedDiscount)
   };
   const exhausted = Object.entries(remainingBudget)
     .filter(([, left]) => !(left > 0))

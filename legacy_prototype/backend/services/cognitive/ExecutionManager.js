@@ -17,11 +17,16 @@ const { STATES, validateTransition, stateMachineEvents } = require('./StateMachi
  *
  * @param {object} row - an executions row
  * @param {number} [now] - epoch ms, injectable so runtime tests are not flaky
+ * @param {object} [opts]
+ * @param {number} [opts.tokenDiscount] - tokens to take off tokens_used for
+ *   the ceiling check: the cached share of the run's tokens that does not count
+ *   in full (see tokenBudget.js). The row itself keeps the raw total.
  */
-function evaluateBudget(row, now = Date.now()) {
+function evaluateBudget(row, now = Date.now(), { tokenDiscount = 0 } = {}) {
   const iterationsBreached = row.iterations_used >= row.max_iterations;
   const toolCallsBreached = row.tool_calls_used >= row.max_tool_calls;
-  const tokensBreached = row.tokens_used >= row.max_tokens;
+  const tokensUsed = Math.max(0, (Number(row.tokens_used) || 0) - Math.max(0, Number(tokenDiscount) || 0));
+  const tokensBreached = tokensUsed >= row.max_tokens;
 
   const elapsedSeconds = (now - new Date(row.created_at).getTime()) / 1000;
   const runtimeBreached = elapsedSeconds >= row.max_runtime_seconds;
@@ -34,7 +39,7 @@ function evaluateBudget(row, now = Date.now()) {
     details: {
       iterations: { used: row.iterations_used, max: row.max_iterations, breached: iterationsBreached },
       toolCalls: { used: row.tool_calls_used, max: row.max_tool_calls, breached: toolCallsBreached },
-      tokens: { used: row.tokens_used, max: row.max_tokens, breached: tokensBreached },
+      tokens: { used: tokensUsed, raw: row.tokens_used, max: row.max_tokens, breached: tokensBreached },
       runtimeSeconds: { used: Math.round(elapsedSeconds), max: row.max_runtime_seconds, breached: runtimeBreached },
     },
   };
@@ -146,8 +151,8 @@ function createExecutionManager({ repository = executionRepository } = {}) {
   // `now` is injectable so a caller can discount time the run spent stalled in a
   // provider backoff — that is waiting, not working, and charging it to the
   // runtime ceiling cut off runs that had barely started. Defaults to real time.
-  async function checkBudget(executionId, now = Date.now()) {
-    return evaluateBudget(await getExecution(executionId), now);
+  async function checkBudget(executionId, now = Date.now(), opts = {}) {
+    return evaluateBudget(await getExecution(executionId), now, opts);
   }
 
   /**
