@@ -55,6 +55,58 @@ test('a malformed tool call still gets its corrective retry', async () => {
   assert.equal(r.action.action, 'tool');
 });
 
+// --- Near-miss JSON is repaired, not truncated ------------------------------
+//
+// Found by the eval baseline (Sprint AD, Phase 0): Feynman's answer about
+// vaccines arrived cut off at "**Show the shape.**". The reply had raw newlines
+// in its response string and a quoted word later in the prose; salvage took the
+// text up to that inner quote and delivered it as the whole, "natural" answer.
+
+const PROSE_WITH_QUOTES =
+  'Part one is fine.\n\n**Show the shape.**\nThe key word is "remember": the immune system keeps a record, ' +
+  'so a later encounter is met faster. Source: https://en.wikipedia.org/wiki/Vaccine';
+
+test('raw newlines and inner quotes in the response are repaired into a full parse', () => {
+  const { parseActionResponse } = require(ENGINE);
+  const raw = `{"thought":"done","action":"respond","response":"${PROSE_WITH_QUOTES}"}`;
+  const r = parseActionResponse(raw);
+  assert.equal(r.valid, true, r.error);
+  assert.equal(r.parsed.response, PROSE_WITH_QUOTES, 'nothing after the inner quote may be lost');
+});
+
+test('typed blocks after a repaired response survive', () => {
+  const { parseActionResponse } = require(ENGINE);
+  const raw = `{"thought":"t","action":"respond","response":"${PROSE_WITH_QUOTES}","blocks":[{"type":"flashcard","front":"a","back":"b"}]}`;
+  const r = parseActionResponse(raw);
+  assert.equal(r.valid, true, r.error);
+  assert.equal(r.parsed.blocks.length, 1);
+});
+
+test('a second object after the first is ignored instead of failing the turn', () => {
+  const { parseActionResponse } = require(ENGINE);
+  const r = parseActionResponse(
+    '{"thought":"t","action":"tool","tool":"stocks","input":"AAPL"}\n{"thought":"again","action":"respond","response":"x"}');
+  assert.equal(r.valid, true, r.error);
+  assert.equal(r.parsed.tool, 'stocks');
+});
+
+test('a repaired reply is delivered in full, with no retry', async () => {
+  const { engine, calls } = loadWith([`{"thought":"done","action":"respond","response":"${PROSE_WITH_QUOTES}"}`]);
+  const r = await engine.reason({ messages: [{ role: 'user', content: 'q' }] });
+  assert.equal(calls.length, 1);
+  assert.equal(r.action.response, PROSE_WITH_QUOTES);
+  assert.equal(r.retried, false);
+});
+
+test('salvage does not stop at a quote inside the prose', () => {
+  const { salvageResponse } = require(ENGINE);
+  // Broken past repair (the blocks array never closes), so salvage runs.
+  const raw = `{"thought":"t","response":"${PROSE_WITH_QUOTES}","blocks":[{"type":"flash`;
+  const s = salvageResponse(raw);
+  assert.equal(s.salvaged, true);
+  assert.equal(s.response, PROSE_WITH_QUOTES);
+});
+
 test('salvageResponse only counts a substantial response as recovered', () => {
   const { salvageResponse } = require(ENGINE);
   assert.equal(salvageResponse(`{"response":"${LONG}"`).salvaged, true);

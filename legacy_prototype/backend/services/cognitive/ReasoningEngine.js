@@ -6,6 +6,116 @@ const { runInference } = require('../inference');
  */
 const VALID_ACTIONS = ['respond', 'tool', 'plan', 'wait'];
 
+// --- Repairing near-miss JSON ----------------------------------------------
+//
+// Measured on the eval baseline (Sprint AD, Phase 0): most "parse failures" are
+// a finished, correct answer with one of three slips, not a broken turn —
+//   1. a raw newline or tab inside the response string ("Bad control character")
+//   2. a second object or prose after the first ("non-whitespace after JSON")
+//   3. an unescaped quote inside the prose: the body says "remember" and …
+// The salvage path below used to take (3) up to the inner quote and deliver
+// that as the whole answer, so users got replies that stopped mid-sentence and
+// the run still read as a clean finish. Each slip is repaired here so the turn
+// parses in full — blocks, tool calls and all — before salvage is ever needed.
+
+// Where a JSON string value really ends: at a quote followed by another key of
+// the action schema, or by the end of the object. A quote inside prose is
+// followed by more prose, so it never matches.
+const VALUE_END = /"\s*(?:,\s*"(?:thought|action|response|blocks|tool|input|reason|message|steps)"\s*:|\}\s*(?:```)?\s*$)/;
+
+/** Escape raw control characters that sit inside JSON string literals. */
+function escapeControlChars(text) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (const ch of text) {
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+      continue;
+    }
+    if (escaped) { escaped = false; out += ch; continue; }
+    if (ch === '\\') { escaped = true; out += ch; continue; }
+    if (ch === '"') { inString = false; out += ch; continue; }
+    const code = ch.charCodeAt(0);
+    if (code < 0x20) {
+      out += ch === '\n' ? '\\n' : ch === '\r' ? '\\r' : ch === '\t' ? '\\t'
+        : `\\u${code.toString(16).padStart(4, '0')}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/** The first balanced {...} in the text, ignoring braces inside strings. */
+function firstJsonObject(text) {
+  const start = text.indexOf('{');
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return text.slice(start, i + 1);
+  }
+  return null;
+}
+
+/** Escape unescaped quotes inside the "response" value, using VALUE_END to find its real end. */
+function escapeInnerQuotes(text) {
+  const open = text.match(/"response"\s*:\s*"/);
+  if (!open) return null;
+  const bodyStart = open.index + open[0].length;
+  const rest = text.slice(bodyStart);
+  const end = rest.search(VALUE_END);
+  if (end < 0) return null;
+  let body = '';
+  let escaped = false;
+  for (const ch of rest.slice(0, end)) {
+    if (escaped) { escaped = false; body += ch; continue; }
+    if (ch === '\\') { escaped = true; body += ch; continue; }
+    body += ch === '"' ? '\\"' : ch;
+  }
+  return text.slice(0, bodyStart) + body + rest.slice(end);
+}
+
+/**
+ * Parse an LLM reply as JSON, repairing the slips listed above. Returns the
+ * parsed value, or throws the ORIGINAL parse error so the message the retry
+ * loop sees describes what the model actually sent.
+ */
+function parseLenient(cleaned) {
+  try {
+    return JSON.parse(cleaned);
+  } catch (original) {
+    const candidates = [];
+    const first = firstJsonObject(cleaned);
+    for (const base of [cleaned, first]) {
+      if (!base) continue;
+      candidates.push(escapeControlChars(base));
+      const quoted = escapeInnerQuotes(base);
+      if (quoted) candidates.push(escapeControlChars(quoted));
+    }
+    if (first) candidates.push(first);
+    // Last: everything from the first { to the last }, the original fallback.
+    const greedy = cleaned.match(/\{[\s\S]*\}/);
+    if (greedy) candidates.push(greedy[0]);
+    for (const c of candidates) {
+      try { return JSON.parse(c); } catch { /* next repair */ }
+    }
+    throw original;
+  }
+}
+
 /**
  * Attempt to parse and validate the LLM output against the unified action schema.
  *
@@ -22,19 +132,9 @@ function parseActionResponse(rawContent) {
 
   let parsed;
   try {
-    parsed = JSON.parse(cleaned);
+    parsed = parseLenient(cleaned);
   } catch (err) {
-    // Try to extract JSON block if there's extra text before/after
-    const match = cleaned.match(/\{[\s\S]*\}/);
-    if (match) {
-      try {
-        parsed = JSON.parse(match[0]);
-      } catch (e) {
-        return { parsed: null, valid: false, error: `JSON parse error: ${err.message}` };
-      }
-    } else {
-      return { parsed: null, valid: false, error: `JSON parse error: ${err.message}` };
-    }
+    return { parsed: null, valid: false, error: `JSON parse error: ${err.message}` };
   }
 
   if (typeof parsed !== 'object' || !parsed) {
@@ -192,10 +292,14 @@ function salvageResponse(rawContent, {
   } catch (e) {
     // The JSON did not parse — most often because the big `response` string was
     // truncated mid-body (long report + URLs) so its closing quote never arrived.
-    // 1) A complete, well-formed "response":"…" (closing quote present).
-    const complete = fallbackResponse.match(/"response"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-    if (complete && complete[1]) {
-      fallbackResponse = unescapeJsonString(complete[1]);
+    // 1) A complete "response":"…" — closed by the quote VALUE_END recognises as
+    //    the end of the value, not by the first quote in the prose. Stopping at
+    //    the first quote delivered "The body says" as the entire answer.
+    const open = fallbackResponse.match(/"response"\s*:\s*"/);
+    const rest = open ? fallbackResponse.slice(open.index + open[0].length) : '';
+    const end = open ? rest.search(VALUE_END) : -1;
+    if (end > 0) {
+      fallbackResponse = unescapeJsonString(rest.slice(0, end));
       salvaged = isSubstantial(fallbackResponse);
     } else {
       // 2) A TRUNCATED "response":"… with no closing quote — take everything after
