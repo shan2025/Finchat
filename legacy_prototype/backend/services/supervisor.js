@@ -78,106 +78,33 @@ Respond in JSON format:
 }
 
 /**
- * Plato determines whether to answer directly or delegate to Aurelius, Rasha, or Nova.
+ * DEPRECATED — not on any production path. Kept only for the hand-run
+ * test_pg_redis.js script.
+ *
+ * Live routing is AgentRegistry.findBestAgent (PlatoOrchestrator.route). This
+ * used to be a second, keyword-only router that nothing in the app called, yet
+ * the Atlas, Feynman and Hopper routing tests asserted against it — so they
+ * passed while the real router misrouted the same questions. Those tests now
+ * run against AgentRegistry.scoreCandidates (test/agent-capability-routing.test.js).
+ *
+ * Its precedence rules survive where they belong now: a FAULT question names
+ * the domain it broke in ("why is my stock alert failing") yet belongs to Hopper,
+ * a request to be TAUGHT belongs to Feynman even inside a domain, and a question
+ * about the user's OWN positions belongs to Atlas — all expressed as weights in
+ * cognitive/taskClassifier and fits in agents/taskFit.
+ *
+ * It answers from that same task-fit table (with no per-agent keywords, since
+ * it has no DB access), so it cannot disagree with the live router on which
+ * agent a kind of question belongs to.
  */
 function determineDelegationTarget(message) {
-  const lower = message.toLowerCase();
-  // Hopper is checked FIRST, ahead of every domain specialist, because a
-  // question about a FAULT usually names the domain it broke in: "why is my
-  // stock alert failing" contains an Aurelius trigger, "my job mission errored"
-  // contains a Rasha one, and both would be answered by a specialist that has no
-  // way to look at the failure — which is the exact shape of the bug this agent
-  // exists to end (an agent describing what it is FOR when asked why it broke).
-  //
-  // Kept narrow to earn that position: these are words about something being
-  // wrong, not words about code. "How do I write a mission" stays with Plato.
-  if (
-    lower.includes('hopper') ||
-    lower.includes('broken') ||
-    lower.includes('not working') ||
-    lower.includes('stopped working') ||
-    // 'fail' rather than 'failing'/'failed' as separate entries: the stem covers
-    // fail, fails, failed, failing and failure in one, and the two-word version
-    // missed the plainest phrasing of all — "why did my mission fail".
-    lower.includes('fail') ||
-    lower.includes('error') ||
-    lower.includes('crash') ||
-    lower.includes('debug') ||
-    lower.includes('diagnose') ||
-    lower.includes('root cause') ||
-    lower.includes('what went wrong') ||
-    lower.includes('why did it fail')
-  ) {
-    return 'hopper';
-  }
-  // Feynman comes next, ahead of the domain specialists, for the same reason:
-  // "explain drawdown in simple terms" contains an Atlas trigger and "teach me
-  // how AI transformers work" a Nova one, but a request to be TAUGHT wants the
-  // tutor's lesson, not a portfolio read or a research brief. Only explicit
-  // teaching phrases qualify — a bare "what is" stays with whoever owns the domain.
-  if (
-    lower.includes('feynman') ||
-    lower.includes('teach me') ||
-    lower.includes('explain like') ||
-    lower.includes('eli5') ||
-    lower.includes('in simple terms') ||
-    lower.includes('help me understand') ||
-    lower.includes('break it down') ||
-    lower.includes('debunk')
-  ) {
-    return 'feynman';
-  }
-  // Atlas is checked before Aurelius on purpose: "review my investments" and
-  // "how are my holdings doing" both contain Aurelius triggers ("invest"), but
-  // a question about the user's OWN positions belongs to the steward who has
-  // their snapshot history, not to the market analyst.
-  if (
-    lower.includes('my portfolio') ||
-    lower.includes('my holdings') ||
-    lower.includes('my positions') ||
-    lower.includes('my investments') ||
-    lower.includes('my assets') ||
-    lower.includes('allocation') ||
-    lower.includes('drawdown') ||
-    lower.includes('rebalanc') ||
-    lower.includes('atlas')
-  ) {
-    return 'atlas';
-  }
-  if (
-    lower.includes('startup') ||
-    lower.includes('seed') ||
-    lower.includes('stock') ||
-    lower.includes('invest') ||
-    lower.includes('crypto') ||
-    lower.includes('bitcoin') ||
-    lower.includes('aurelius') ||
-    lower.includes('finance')
-  ) {
-    return 'aurelius';
-  }
-  if (
-    lower.includes('career') ||
-    lower.includes('resume') ||
-    lower.includes('job') ||
-    lower.includes('skill') ||
-    lower.includes('apply') ||
-    lower.includes('opening') ||
-    lower.includes('rasha')
-  ) {
-    return 'rasha';
-  }
-  if (
-    lower.includes('research') ||
-    lower.includes('neuroscience') ||
-    lower.includes('ai ') ||
-    lower.includes('neuro') ||
-    lower.includes('blockchain') ||
-    lower.includes('nova')
-  ) {
-    return 'nova';
-  }
-  return null; // Plato answers directly
+  const { scoreCandidates } = require('./agents/AgentRegistry');
+  const { TASK_FIT } = require('./agents/taskFit');
+  const configs = Object.keys(TASK_FIT).map(agentId => ({ agentId, capabilities: [] }));
+  const ranked = scoreCandidates(String(message || ''), configs).candidates
+    .filter(c => c.cap > 0)
+    .sort((a, b) => b.cap - a.cap || a.agentId.localeCompare(b.agentId));
+  return ranked.length ? ranked[0].agentId : null; // null → Plato answers directly
 }
 
 module.exports = {

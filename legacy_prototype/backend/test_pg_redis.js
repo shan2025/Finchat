@@ -101,7 +101,9 @@ async function runTests() {
   // 5. Test Plato Supervisor Delegation Routing
   try {
     process.stdout.write('5. Testing Plato Supervisor Delegation Routing... ');
-    const target1 = determineDelegationTarget('Could you analyze this startup seed investment opportunity?');
+    // Task-fit routing (see supervisor.determineDelegationTarget): a finance
+    // question needs a clear market signal, not one weak word like "investment".
+    const target1 = determineDelegationTarget('What is the bitcoin price and stock market doing today?');
     const target2 = determineDelegationTarget('Can you review my resume and job skills?');
     const target3 = determineDelegationTarget('What is the capital of France?');
     

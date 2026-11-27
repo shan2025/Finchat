@@ -306,7 +306,12 @@ function blendAgentScores({ candidates, profilesByAgent = {}, taskType, minRuns 
       };
     }
     const finalScore = cell ? (capWeight * capNorm + histWeight * histNorm) : capNorm;
-    return { agentId: c.agentId, cap, capNorm: round(capNorm, 3), hasHistory: !!cell, history, finalScore: round(finalScore, 4) };
+    // `parts` (task fit + matched keywords) rides through to the routing
+    // breakdown, so the Agent Map can say WHY an agent matched, not just how much.
+    return {
+      agentId: c.agentId, cap, parts: c.parts || null, capNorm: round(capNorm, 3),
+      hasHistory: !!cell, history, finalScore: round(finalScore, 4)
+    };
   });
 
   // Deterministic order: final score, then raw capability, then id (stable ties).

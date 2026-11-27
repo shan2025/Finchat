@@ -264,6 +264,7 @@
     chart: ['M3 3v18h18', 'M18 17V9', 'M13 17V5', 'M8 17v-3'],
     gear: ['M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z', 'M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0'],
     pie: ['M21.21 15.89A10 10 0 1 1 8 2.83', 'M22 12A10 10 0 0 0 12 2v10z'],
+    briefcase: ['M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16', 'M4 6h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z'],
     db: ['M21 5c0 1.66-4.03 3-9 3S3 6.66 3 5s4.03-3 9-3 9 1.34 9 3', 'M3 5v14a9 3 0 0 0 18 0V5', 'M3 12a9 3 0 0 0 18 0'],
     bot: ['M12 8V4H8', 'M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z', 'M2 14h2', 'M20 14h2', 'M15 13v2', 'M9 13v2']
   };
@@ -276,11 +277,14 @@
     { id: 'research', label: 'RESEARCH', x: -16, y: 16, roof: '#cf6a3c', icon: 'book' },
     { id: 'ops', label: 'OPERATIONS', x: 0, y: 24, roof: '#cf6a3c', icon: 'gear' },
     { id: 'portfolio', label: 'PORTFOLIO', x: 24, y: 0, roof: '#cf6a3c', icon: 'pie' },
-    { id: 'system', label: 'SYSTEM', x: 24, y: 16, roof: '#4d6a72', icon: 'db' }
+    { id: 'system', label: 'SYSTEM', x: 24, y: 16, roof: '#4d6a72', icon: 'db' },
+    // Rasha's district. Her jobs/résumé tools used to be filed under Portfolio,
+    // which parked the careers agent in the investment part of town.
+    { id: 'careers', label: 'CAREERS', x: -24, y: -16, roof: '#c76b6b', icon: 'briefcase' }
   ];
   // Districts without a landmark of their own park at the nearest relative:
   // the knowledge graph and entity districts read as Research, catch-all tools as System.
-  var DISTRICT_LM = { web: 'web', news: 'news', markets: 'markets', research: 'research', knowledge: 'research', ops: 'ops', portfolio: 'portfolio', system: 'system', tools: 'system' };
+  var DISTRICT_LM = { web: 'web', news: 'news', markets: 'markets', research: 'research', knowledge: 'research', ops: 'ops', portfolio: 'portfolio', careers: 'careers', system: 'system', tools: 'system' };
   function lmFor(did) { did = String(did || ''); if (DISTRICT_LM[did]) return DISTRICT_LM[did]; return did.indexOf('kd:') === 0 ? 'research' : 'web'; }
   function lmById(id) { for (var i = 0; i < LM.length; i++) if (LM[i].id === id) return LM[i]; return LM[0]; }
   function sgn(v) { return v < 0 ? -1 : 1; }
@@ -292,12 +296,13 @@
   var LM_INFO = {
     hub: { title: 'Question Hub', what: 'Plato’s tower. Every question arrives here, Plato picks the agent (or the field, in a race), and each answer comes back here to be checked before you see it.', tools: [] },
     web: { title: 'Web & Search', what: 'The open web: search results, reading a single page, crawling a site. Every agent carries these tools, so this is where a question with no specialist data usually goes first.', tools: ['search', 'fetch', 'crawl'] },
-    news: { title: 'News & Sentiment', what: 'Headlines and what people are saying about them. News articles are sources; Reddit and Quora threads are treated as opinion until something else backs them up.', tools: ['news', 'reddit', 'quora'] },
+    news: { title: 'News & Sentiment', what: 'Headlines and what people are saying about them. News articles are sources; Reddit, Quora and social posts are treated as opinion until something else backs them up.', tools: ['news', 'reddit', 'quora', 'agent_reach'] },
     markets: { title: 'Markets', what: 'Prices and market data: stocks, crypto, forex and commodities, plus trading signals and which market sessions are open.', tools: ['stocks', 'crypto', 'forex', 'commodities', 'signal', 'session'] },
-    research: { title: 'Research', what: 'Deeper reading: academic papers, Wikipedia, and the knowledge graph of companies, people and ideas that earlier runs have linked together.', tools: ['paper', 'wikipedia', 'neural_map'] },
-    ops: { title: 'Operations', what: 'Doing things for you rather than looking things up: notifications, Gmail, drafting job applications and scheduled missions. Some of these ask for your approval first.', tools: ['notifications', 'gmail', 'apply_draft', 'mission'] },
-    portfolio: { title: 'Portfolio', what: 'Your own data: holdings from connected brokers, your watchlist, your résumé, job search and applications.', tools: ['portfolio', 'watchlist', 'resume', 'jobs', 'applications'] },
-    system: { title: 'System', what: 'FinChat’s own machinery: reading and editing its files and running diagnostics. Any tool without a district of its own also parks here.', tools: ['file_read', 'file_edit', 'file_write', 'glob', 'bash'] }
+    research: { title: 'Research', what: 'Deeper reading: academic papers, Wikipedia, talks and lectures on YouTube, and the knowledge graph of companies, people and ideas that earlier runs have linked together.', tools: ['paper', 'wikipedia', 'youtube', 'neural_map'] },
+    ops: { title: 'Operations', what: 'Doing things for you rather than looking things up: notifications, scheduled missions, Google Drive and your boards.', tools: ['notifications', 'mission', 'drive', 'boards'] },
+    portfolio: { title: 'Portfolio', what: 'Your own money: holdings from connected brokers, your watchlist, the risk analytics over them, and the alerts that watch them.', tools: ['portfolio', 'watchlist', 'analytics', 'alerts'] },
+    careers: { title: 'Careers', what: 'The job hunt: finding postings, your résumé, job-alert mail, drafting applications and the ledger of what you applied to. Nothing is ever submitted for you.', tools: ['jobs', 'resume', 'gmail', 'apply_draft', 'applications'] },
+    system: { title: 'System', what: 'FinChat’s own machinery: health checks, the failure record, and reading its own code. Any tool without a district of its own also parks here.', tools: ['system_status', 'diagnostics', 'file_read', 'glob', 'file_edit', 'file_write', 'bash'] }
   };
   var FOG = { x0: -14, x1: 6, y0: 29.5, y1: 41 };
 
@@ -347,7 +352,8 @@
   // Demo idle loops, straight from the design.
   var DEMO_LOOPS = [
     { id: 'aurelius', pts: [[4, -4], [20, -4], [20, -20], [4, -20]], period: 18, off: 2 },
-    { id: 'rasha', pts: [[-4, 12], [-4, 20], [-20, 20], [-20, 12]], period: 15, off: 5 },
+    // Circles the Careers block (-24,-16) on the roads around it.
+    { id: 'rasha', pts: [[-20, -12], [-20, -20], [-28, -20], [-28, -12]], period: 15, off: 5 },
     { id: 'atlas', pts: [[12, 4], [28, 4], [28, 12], [12, 12]], period: 16, off: 11 }
   ];
 
@@ -449,12 +455,21 @@
           (h.rated ? ', and ' + pct(h.helpful) + ' of ' + h.rated + ' rated answers were helpful.' : ', with no answers rated yet.')
         : ' It has no ' + tt + ' track record yet, so this is capability alone.';
       var head;
-      if (field) head = racing ? nm + ' made the field for this ' + tt + ' race at ' + pct + '% (70% capability match, 30% past results).'
-        : nm + ' scored ' + pct + '%, not enough to make the field.';
+      // A routing score out of 100, not a probability — never written as "%".
+      if (field) head = racing ? nm + ' made the field for this ' + tt + ' race with a match score of ' + pct + ' (70% capability, 30% past results).'
+        : nm + ' scored ' + pct + ', not enough to make the field.';
       else head = c.agentId === chosen
-        ? 'Plato picked ' + nm + ' for this ' + tt + ' question: ' + pct + '% after blending capability match (70%) with past results (30%).'
-        : nm + ' scored ' + pct + '%, behind ' + cap2(best.agentId) + ' at ' + Math.round((Number(best.finalScore) || 0) * 100) + '%.';
-      return { id: c.agentId, name: nm, role: AGENT_ROLES[c.agentId] || '', pct: pct, racing: racing, why: head + ' Capability match: ' + c.cap + '.' + hist };
+        ? 'Plato picked ' + nm + ' for this ' + tt + ' question with a match score of ' + pct + ' (70% capability, 30% past results).'
+        : nm + ' scored ' + pct + ', behind ' + cap2(best.agentId) + ' at ' + Math.round((Number(best.finalScore) || 0) * 100) + '.';
+      // Why it matched, in words: how well it is built for this kind of question,
+      // and which of its keywords the question used. Older runs recorded only the
+      // bare number, so fall back to that.
+      var p = c.parts;
+      var capWhy = p
+        ? (p.fit ? ' Built for ' + tt + ' questions (fit ' + p.fit + ' of 3).' : ' Not built for ' + (tt || 'this kind of') + ' questions.') +
+          (p.keywords && p.keywords.length ? ' Matched: ' + p.keywords.map(function (k) { return '“' + k + '”'; }).join(', ') + '.' : ' No keyword matches.')
+        : ' Capability match: ' + c.cap + '.';
+      return { id: c.agentId, name: nm, role: AGENT_ROLES[c.agentId] || '', pct: pct, racing: racing, why: head + capWhy + hist };
     });
   }
 

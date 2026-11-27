@@ -7,7 +7,9 @@
 // that finance lessons are explanations rather than instructions.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { determineDelegationTarget } = require('../services/supervisor');
+// The LIVE router's decision (AgentRegistry, via the seed fixture), not the
+// deprecated supervisor.determineDelegationTarget that production never called.
+const { route: determineDelegationTarget } = require('./fixtures/seedAgents');
 const { personas, listPersonas } = require('../services/personas');
 
 test('Feynman exists as a tutor on the roster', () => {

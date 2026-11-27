@@ -85,7 +85,7 @@ router.get('/locations', requireAuth, async (req, res) => {
 
     const agents = rows.map((r) => {
       // Nothing but generic tools (Plato) — home is the hub it dispatches from.
-      const { home, districts } = homeDistrict(r.tools);
+      const { home, districts } = homeDistrict(r.tools, r.agent_id);
       const last = lastByAgent.get(r.agent_id) || null;
       const meta = agentMeta(r.agent_id);
       const active = last && !['completed', 'failed', 'cancelled'].includes(last.current_state);

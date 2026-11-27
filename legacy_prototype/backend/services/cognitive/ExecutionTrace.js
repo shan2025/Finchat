@@ -337,7 +337,7 @@ async function agentBefore(e) {
   const agentId = e.assigned_agent;
   if (!agentId) return null;
   const cfg = await query('SELECT tools FROM agent_configs WHERE agent_id = $1', [agentId]);
-  const { home } = homeDistrict(cfg.rows[0] && cfg.rows[0].tools);
+  const { home } = homeDistrict(cfg.rows[0] && cfg.rows[0].tools, agentId);
   const prevRes = await query(`
     SELECT execution_id, goal, current_state, completion_reason, created_at, updated_at
     FROM executions

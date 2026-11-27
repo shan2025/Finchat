@@ -101,21 +101,82 @@ async function refreshRegistry() {
   return await getAllAgentConfigs();
 }
 
-/**
- * Score an agent's capabilities against a user goal text.
- * @param {object} agentConfig
- * @param {string} goal
- */
-function scoreCapabilities(agentConfig, goal) {
-  if (!agentConfig.capabilities || !Array.isArray(agentConfig.capabilities)) return 0;
-  const goalLower = goal.toLowerCase();
-  let score = 0;
-  for (const cap of agentConfig.capabilities) {
-    if (goalLower.includes(cap.toLowerCase())) {
-      score++;
+// ── Capability: who is BUILT for this question ───────────────────────────────
+//
+// Capability used to be "count this agent's keywords that appear as a SUBSTRING
+// of the goal". That misfired constantly — Nova's 'ai' is inside "explain",
+// "email" and "again"; Atlas's 'risk' inside "asterisk" — and a goal with no hit
+// at all fell to Plato, which is a large part of why the router ended up doing
+// most of the work itself.
+//
+// Now capability has two parts, and the routing panel shows both:
+//   fit      — how well the agent is built for the goal's TASK TYPE
+//              (cognitive/taskClassifier → agents/taskFit: 3 own job, 2 strong
+//              second, 1 fallback). This is what puts the right agent ahead.
+//   keywords — the agent's configured capability phrases found in the goal as
+//              WHOLE words (a trailing s/es allowed: "startups" matches
+//              "startup"), at most KEYWORD_CAP of them, so a long keyword list
+//              refines within a task instead of overpowering it.
+// cap = fit + keywords. An agent with neither is not a candidate (→ Plato).
+const KEYWORD_CAP = 3;
+// Task fit only counts when the classifier is reasonably sure: one weak word
+// ("what is", "latest") is not enough to claim a task. Otherwise "what is the
+// capital of France" became a lesson for Feynman instead of a quick answer from
+// Plato. 2 = one strong domain word, or two weak ones.
+const MIN_TASK_SCORE = 2;
+const { scoreTasks } = require('../cognitive/taskClassifier');
+const { fitFor } = require('./taskFit');
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const keywordRe = new Map();
+function keywordMatches(capabilities, goal) {
+  if (!Array.isArray(capabilities)) return [];
+  const g = String(goal || '').toLowerCase();
+  const hits = [], seen = new Set();
+  for (const raw of capabilities) {
+    const term = String(raw || '').toLowerCase().trim();
+    // 'job' and 'jobs' are one keyword: both would match "jobs" and count twice.
+    const key = term.replace(/(es|s)$/, '');
+    if (!term || seen.has(key)) continue;
+    let re = keywordRe.get(term);
+    if (!re) {
+      re = new RegExp(`(^|[^a-z0-9])${escapeRe(term)}(?:s|es)?(?=$|[^a-z0-9])`, 'i');
+      keywordRe.set(term, re);
     }
+    if (re.test(g)) { hits.push(term); seen.add(key); }
   }
-  return score;
+  return hits;
+}
+
+/**
+ * Capability of each candidate for a goal. PURE — no DB; unit-tested.
+ * @param {string} goal
+ * @param {Array<{agentId:string, capabilities?:string[]}>} configs
+ * @returns {{ taskType: string, candidates: Array<{agentId, cap, parts:{fit, keywords:string[]}}> }}
+ */
+function scoreCandidates(goal, configs) {
+  const { task: taskType, scores } = scoreTasks(goal);
+  const confident = (scores[taskType] || 0) >= MIN_TASK_SCORE;
+  const candidates = (configs || []).map(a => {
+    const fit = confident ? fitFor(a.agentId, taskType) : 0;
+    const keywords = keywordMatches(a.capabilities, goal).slice(0, KEYWORD_CAP);
+    return { agentId: a.agentId, cap: fit + keywords.length, parts: { fit, keywords } };
+  });
+  return { taskType, candidates };
+}
+
+/** Back-compat: the capability number alone for one agent. */
+function scoreCapabilities(agentConfig, goal) {
+  return scoreCandidates(goal, [agentConfig]).candidates[0].cap;
+}
+
+// Only agents with a persona can answer a chat — the Memory and Sentinel rows
+// in agent_configs have keywords ('history', 'context', 'audit') but no voice,
+// and a goal mentioning "history" used to be able to land on the Memory agent
+// and come back in Plato's voice.
+function answeringSpecialists(configs) {
+  const { personas } = require('../personas');
+  return configs.filter(a => a.type !== 'orchestrator' && a.agentId !== 'plato' && personas[a.agentId]);
 }
 
 // The competitive racers: domain specialists only (see findTopAgents).
@@ -133,9 +194,8 @@ const RACER_IDS = new Set(['nova', 'aurelius', 'rasha']);
 async function rankForGoal(goal, candidateConfigs, opts = {}) {
   // Deferred require avoids any load-order coupling — AgentRegistry is imported
   // very early, and the leaderboard pulls in the DB + trace helpers lazily.
-  const { classifyTask, getProfilesCached, blendAgentScores } = require('../AgentLeaderboard');
-  const candidates = candidateConfigs.map(a => ({ agentId: a.agentId, cap: scoreCapabilities(a, goal) }));
-  const taskType = classifyTask(goal);
+  const { getProfilesCached, blendAgentScores } = require('../AgentLeaderboard');
+  const { taskType, candidates } = scoreCandidates(goal, candidateConfigs);
   const profilesByAgent = {};
   try {
     const prof = await getProfilesCached(opts);
@@ -157,7 +217,7 @@ async function rankForGoal(goal, candidateConfigs, opts = {}) {
  * @returns {Promise<{agentConfig, score, finalScore, taskType, breakdown}|null>}
  */
 async function findBestAgent(goal, opts = {}) {
-  const specialists = (await listActiveAgents({ includeMiddleware: false })).filter(a => a.type !== 'orchestrator');
+  const specialists = answeringSpecialists(await listActiveAgents({ includeMiddleware: false }));
   const { taskType, ranked, weights, minRuns } = await rankForGoal(goal, specialists, opts);
   const matched = ranked.filter(r => r.cap > 0);
   if (matched.length === 0) return null;
@@ -210,6 +270,9 @@ module.exports = {
   listActiveAgents,
   refreshRegistry,
   scoreCapabilities,
+  scoreCandidates,
+  keywordMatches,
+  answeringSpecialists,
   findBestAgent,
   findTopAgents,
   rankForGoal,

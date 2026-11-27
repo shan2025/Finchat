@@ -13,7 +13,10 @@
 //      tells the user to buy or sell a specific amount of their own money.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { determineDelegationTarget } = require('../services/supervisor');
+// The LIVE router's decision (AgentRegistry, via the seed fixture). These used
+// to assert against supervisor.determineDelegationTarget, which production
+// never called — so they passed while the real router could misroute.
+const { route: determineDelegationTarget } = require('./fixtures/seedAgents');
 const { personas } = require('../services/personas');
 
 test('questions about the user\'s own positions route to Atlas', () => {

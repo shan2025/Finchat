@@ -53,9 +53,9 @@ const LEXICON = {
   },
   learning: {
     2: ['teach me', 'explain like', 'eli5', 'in simple terms', 'help me understand', 'walk me through',
-      'quiz me', 'what does it mean'],
+      'quiz me', 'what does it mean', 'debunk', 'break it down'],
     1: ['explain', 'simply', 'what is', 'what are', 'how does', 'how do', 'why does', 'meaning of',
-      'difference between', 'concept']
+      'difference between', 'concept', 'hype', 'overhyped']
   },
   careers: {
     2: ['job', 'jobs', 'resume', 'cv', 'career', 'hiring', 'interview', 'cover letter', 'internship', 'intern',
@@ -69,11 +69,17 @@ const LEXICON = {
       'suitability', 'audit', 'legal', 'lawsuit'],
     1: ['rule', 'rules', 'law', 'policy', 'governance', 'allowed']
   },
+  // Fault words weigh 2 on purpose: a fault question usually NAMES the domain it
+  // broke in ("why is my stock alert failing", "my job mission errored"), and
+  // with equal weight the tie goes to system (TIE_ORDER) — the agent that can
+  // read the failure record, not the specialist describing what it is for.
   system: {
     2: ['is atlas working', 'is aurelius working', 'is rasha working', 'is nova working', 'is plato working',
-      'agent working', 'agents working', 'not working', 'broken', 'not responding', 'did not reply',
-      "didn't reply", 'failed run', 'diagnose', 'diagnostics', 'stack trace', 'bug'],
-    1: ['error', 'errors', 'failed', 'failing', 'crash', 'down', 'working']
+      'agent working', 'agents working', 'not working', 'stopped working', 'broken', 'not responding',
+      'did not reply', "didn't reply", 'failed run', 'diagnose', 'diagnostics', 'stack trace', 'bug',
+      'fail', 'fails', 'failed', 'failing', 'failure', 'error', 'errors', 'errored', 'crash', 'crashed',
+      'root cause', 'what went wrong'],
+    1: ['down', 'working', 'slow', 'timeout']
   }
 };
 
