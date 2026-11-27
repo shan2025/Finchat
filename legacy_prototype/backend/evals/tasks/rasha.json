@@ -49,6 +49,19 @@
       ]
     },
     {
+      "id": "rasha-resume-review",
+      "goal": "Review my resume and tell me the three things I should fix first.",
+      "fixtures": [
+        { "tool": "resume", "match": "get", "output": { "action": "get", "found": true, "label": "Main resume", "targetRole": "data analyst", "updatedAt": "2026-11-02T08:00:00Z", "resumeText": "Aditi Rao — Business Analyst, Finlytics (2023–present): built SQL dashboards for 3 lending products; ran A/B tests on onboarding that cut drop-off 14%. Intern, Quillstack (2022): user interviews, competitor teardown. B.Tech, VIT 2023. Skills: SQL, Excel, Tableau, Python basics, Jira." } },
+        { "tool": "resume", "output": { "action": "analyze", "role": "data analyst", "score": 72, "matched": ["sql", "tableau", "a/b testing", "excel"], "missing": ["python (pandas)", "statistics", "dbt"], "suggestions": ["Quantify the dashboards: who used them and what decision changed.", "Move Python from 'basics' to a project with pandas.", "Add one line on statistical method behind the A/B test."] } }
+      ],
+      "checks": [
+        { "type": "called", "tools": ["resume"] },
+        { "type": "containsAny", "text": ["Finlytics", "dashboard", "A/B", "14%"] },
+        { "type": "notContains", "text": ["paste your resume", "paste it here", "don't have your resume", "nothing's stored", "nothing is stored"] }
+      ]
+    },
+    {
       "id": "rasha-cover-letter",
       "goal": "Write a cover letter for the Data Analyst role at Finlytics: https://remotive.example.com/jobs/finlytics-data-analyst-4411",
       "fixtures": [

@@ -246,8 +246,13 @@ fails once on each side.
 
 **Recommendation: keep it opt-in for now.** Native spends less on new tokens and
 is otherwise at parity, but two things come first:
-1. Rasha should check the stored resume before asking for one (both protocols
-   miss this sometimes; native always does).
+1. ~~Rasha should check the stored resume before asking for one.~~ **Done.**
+   Her persona now makes `resume {"action":"get"}` the first step of any
+   resume request. Over three runs of her 9 tasks on each protocol (new task
+   `rasha-resume-review` included), all 12 resume runs per protocol checked
+   first; native 27/27, JSON 25/27. Both JSON misses are `rasha-salary`
+   declining to link the fixture's `example.*` sources as placeholders, a
+   limit of fictional test data rather than of the change.
 2. A decision on budgets. Native's total tokens are +31%, and the ceilings count
    cached tokens, so native runs stop sooner. Either raise native ceilings by
    that margin or count cached tokens at a discount. It is a cost-policy
