@@ -153,8 +153,17 @@
     border:1px dashed var(--border); border-radius:12px; }
   .user .img-bubble { margin-left:auto; }
   .user .img-bubble-meta { text-align:right; }
-  .user .file-bubble { background:#3d3c37; border-color:#4d4c44; }
-  .user .file-icon { background:#4d4c44; }
+  .file-bubble { text-decoration:none; }
+  .file-ext { width:36px; height:42px; border-radius:6px; background:#7a6f63; color:#fff; display:flex; align-items:flex-end; justify-content:center;
+    padding-bottom:6px; font:700 9px/1 var(--mono); letter-spacing:.04em; flex-shrink:0; clip-path:polygon(0 0,70% 0,100% 22%,100% 100%,0 100%); }
+  .file-ext[data-ext="pdf"] { background:#c4443a; }
+  .file-ext[data-ext="doc"], .file-ext[data-ext="docx"] { background:#2f6fd0; }
+  .file-ext[data-ext="xls"], .file-ext[data-ext="xlsx"], .file-ext[data-ext="csv"] { background:#2e8b57; }
+  .file-bubble .file-name { max-width:170px; font-size:13px; }
+  .file-bubble .file-size { font-size:11px; margin-top:3px; text-transform:uppercase; }
+  .user .file-bubble { background:#2b2a26; border-color:#45433d; box-shadow:none; }
+  .user .file-bubble .file-name { color:#f5efe6; }
+  .user .file-bubble .file-size { color:#a8a196; }
 
   /* Typing */
   .typing-bubble { padding:13px 18px; background:var(--bot-bubble); border:1px solid var(--border); border-radius:4px 18px 18px 18px; display:inline-flex; gap:10px; align-items:center; box-shadow:var(--shadow); max-width:420px; }
@@ -2408,6 +2417,11 @@
       });
     })();
 
+    function extOf(name) {
+      const i = String(name || '').lastIndexOf('.');
+      return i > 0 ? name.slice(i + 1).toLowerCase() : '';
+    }
+
     function fileIcon(name) {
       const ext = name.split('.').pop().toLowerCase();
       if (['pdf'].includes(ext)) return '📄';
@@ -2482,10 +2496,10 @@
           }
           return `
       <div class="file-bubble" style="max-width:240px">
-        <div class="file-icon">${fileIcon(f.name)}</div>
+        <div class="file-ext" data-ext="${escHtml(extOf(f.name))}">${escHtml(extOf(f.name).slice(0, 4).toUpperCase() || 'FILE')}</div>
         <div class="file-info">
-          <div class="file-name">${escHtml(f.name)}</div>
-          <div class="file-size">${formatBytes(f.size)}</div>
+          <div class="file-name" title="${escHtml(f.name)}">${escHtml(f.name)}</div>
+          <div class="file-size">${escHtml(extOf(f.name) || 'file')} · ${formatBytes(f.size)}</div>
         </div>
       </div>
     `;
