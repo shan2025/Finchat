@@ -110,10 +110,11 @@
   }
 
   /** What is inside a card — title, summary, thumbnail, chips — shared by board cards and queue tasks. */
-  function cardBody(card, atts = []) {
+  function cardBody(card, atts = [], { addDate = false } = {}) {
     const range = dateRange(card.startDate, card.endDate);
     const chips = [];
     if (range) chips.push(`<span class="bx-date"><span class="material-symbols-outlined">calendar_today</span>${esc(range)}</span>`);
+    else if (addDate) chips.push(`<button class="bx-date add" data-qdate="${esc(card.cardId)}" title="Set a date for this task"><span class="material-symbols-outlined">calendar_today</span>Add date</button>`);
     for (const t of card.tags || []) chips.push(tagChip(t));
     if (card.priority) chips.push(prioChip(card.priority));
 
@@ -171,7 +172,7 @@
     return `<div class="bx-card bx-q-item${pos === 1 ? ' now' : pos === 2 ? ' next' : ''}${selected ? ' sel' : ''}" data-card="${id}">
       ${card.color ? `<span class="accent" style="background:${esc(card.color)}"></span>` : ''}
       <div class="bx-q-top">${badge}<span class="grow"></span>${acts}</div>
-      ${cardBody(card, atts)}
+      ${cardBody(card, atts, { addDate: editable })}
     </div>`;
   }
 
