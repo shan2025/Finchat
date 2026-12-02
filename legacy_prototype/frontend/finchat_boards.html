@@ -147,6 +147,8 @@ body.queue #zoomWrap { display: block; }
 .airow textarea { resize: none; min-height: 44px; max-height: 140px; }
 .airow .bx-btn { height: 44px; flex: none; }
 .airow .bx-ibtn { height: 44px; width: 38px; }
+.sharemore { margin-top: 12px; }
+.sharemore summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--bx-fg-2); margin-bottom: 8px; }
 .aimsg.me.live { opacity: .75; }
 .aimic.recording { background: #fde8e8; color: var(--bx-danger); animation: aipulse 1.1s ease-in-out infinite; }
 @keyframes aipulse { 50% { box-shadow: 0 0 0 6px rgba(214, 45, 45, .15); } }
@@ -291,33 +293,35 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
 
     <div class="bx-label" style="margin-top:10px">People who can edit</div>
     <div class="bx-row" id="inviteRow" style="align-items:center">
-      <input class="bx-field" id="inviteWho" placeholder="Their email or FinChat username" autocomplete="off">
-      <button class="bx-btn primary" id="inviteBtn" style="flex:none"><span class="material-symbols-outlined">person_add</span>Invite</button>
+      <input class="bx-field" id="inviteWho" placeholder="Add someone by email or username" autocomplete="off">
+      <button class="bx-btn primary" id="inviteBtn" style="flex:none"><span class="material-symbols-outlined">person_add</span>Add</button>
     </div>
-    <div class="bx-hint" id="inviteHint">They need a FinChat account. Editors change cards, columns and files; only you can delete the board or change who has access. Every change shows in History with their name.</div>
+    <div class="bx-hint" id="inviteHint">For people with a FinChat account. Anyone else: copy a link below.</div>
     <div id="memberList" class="people"></div>
 
     <div id="linkSection">
-      <div class="bx-label">Share with a link</div>
-      <div class="bx-row">
-        <select class="bx-field" id="shareRole">
-          <option value="view">Anyone with the link can view</option>
-          <option value="edit">Anyone with the link can edit</option>
+      <div class="bx-label">Anyone with the link</div>
+      <div class="bx-row" style="align-items:center">
+        <select class="bx-field" id="shareRole" aria-label="What people with the link can do">
+          <option value="view">Can view</option>
+          <option value="edit">Can edit</option>
         </select>
-        <select class="bx-field" id="shareExpiry">
+        <button class="bx-btn primary" id="shareCopy" style="flex:none"><span class="material-symbols-outlined">link</span>Copy link</button>
+      </div>
+      <div class="bx-hint" id="shareRoleHint"></div>
+      <details class="sharemore" id="shareMore">
+        <summary>More options</summary>
+        <select class="bx-field" id="shareExpiry" aria-label="When the link expires">
           <option value="">Never expires</option>
           <option value="1">Expires in 1 day</option><option value="7">Expires in 7 days</option>
           <option value="30">Expires in 30 days</option><option value="90">Expires in 90 days</option>
         </select>
-      </div>
-      <div class="bx-hint" id="shareRoleHint">No FinChat account needed. It stays live: they see your changes.</div>
-      <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-size:14px; cursor:pointer;" id="shareDocsRow">
-        <input type="checkbox" id="shareDocs" checked style="width:16px; height:16px; accent-color:var(--bx-blue);"> Include attached files, notes and links
-      </label>
-      <div class="bx-modal-acts" style="margin-top:12px;">
-        <button class="bx-btn primary" id="shareCreate"><span class="material-symbols-outlined">add_link</span>Create link</button>
-      </div>
-      <div id="shareList" style="display:flex; flex-direction:column; gap:8px; margin-top:6px;"></div>
+        <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-size:14px; cursor:pointer;" id="shareDocsRow">
+          <input type="checkbox" id="shareDocs" checked style="width:16px; height:16px; accent-color:var(--bx-blue);"> Include attached files, notes and links
+        </label>
+        <div class="bx-label">Links you have made</div>
+        <div id="shareList" style="display:flex; flex-direction:column; gap:8px; margin-top:6px;"></div>
+      </details>
     </div>
     <div class="bx-modal-acts">
       <button class="bx-btn ghost" id="leaveBtn" hidden style="margin-right:auto; color:var(--bx-danger)"><span class="material-symbols-outlined">logout</span>Leave board</button>
@@ -2217,9 +2221,23 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
     $('leaveBtn').hidden = owner;
     loadMembers();
     if (!owner) return;
+    // Start from the safe choice each time, and never from another board's links.
+    SHARES = [];
+    $('shareRole').value = 'view';
+    $('shareExpiry').value = '';
+    $('shareDocs').checked = true;
+    $('shareMore').open = false;
+    paintRoleHint();
+    $('shareCopy').disabled = true;
     $('shareList').innerHTML = '<div class="bx-hint">Loading…</div>';
-    try { SHARES = (await api(`/api/boards/${boardId()}/shares`)).shares; renderShares(); }
-    catch (e) { $('shareList').innerHTML = `<div class="bx-hint">${esc(e.message)}</div>`; }
+    const id = boardId();
+    try {
+      const { shares } = await api(`/api/boards/${id}/shares`);
+      if (boardId() !== id) return;
+      SHARES = shares;
+      renderShares();
+    } catch (e) { $('shareList').innerHTML = `<div class="bx-hint">${esc(e.message)}</div>`; }
+    finally { $('shareCopy').disabled = false; }
   });
 
   const initials = (name) => String(name || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
@@ -2249,7 +2267,14 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
       $('inviteWho').value = '';
       U.toast(member.added ? `${member.name || member.username} can now edit this board` : `${member.name || member.username} already has access`);
       loadMembers();
-    } catch (e) { U.toast(e.message); } finally { $('inviteBtn').disabled = false; }
+    } catch (e) {
+      // No account with that email: an edit link gets them in without one.
+      if (e.status === 404 && /No FinChat account/.test(e.message)) {
+        $('shareRole').value = 'edit';
+        paintRoleHint();
+        U.toast('No FinChat account with that email or username. Copy the edit link and send it to them instead.');
+      } else U.toast(e.message);
+    } finally { $('inviteBtn').disabled = false; }
   }
   $('inviteBtn').addEventListener('click', invite);
   $('inviteWho').addEventListener('keydown', (e) => { if (e.key === 'Enter') invite(); });
@@ -2270,11 +2295,12 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
       showGallery();
     } catch (err) { U.toast(err.message); }
   });
-  $('shareRole').addEventListener('change', () => {
+  function paintRoleHint() {
     $('shareRoleHint').textContent = $('shareRole').value === 'edit'
-      ? 'No account needed — they can add, edit, move and tick off straight away. Each person shows in History as a numbered guest (with their name if they give it), and you can undo any change, or everything one person did. People signed in to FinChat join under their own name.'
-      : 'No FinChat account needed. It stays live: they see your changes.';
-  });
+      ? 'They can change things straight away, no account needed. You can undo anything from History.'
+      : 'They can look but not change anything. No account needed.';
+  }
+  $('shareRole').addEventListener('change', paintRoleHint);
 
   function renderShares() {
     if (!SHARES.length) { $('shareList').innerHTML = '<div class="bx-hint">No links yet.</div>'; return; }
@@ -2297,21 +2323,26 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
     const s = SHARES.find(x => x.shareId === id);
     if (!s) return;
     try { await navigator.clipboard.writeText(shareUrl(s)); U.toast('Link copied'); return; } catch (e) { /* fall back */ }
+    $('shareMore').open = true;   // the link has to be on screen to be selected
     const field = [...$('shareList').querySelectorAll('input')].find(i => i.value === shareUrl(s));
     if (field) { field.focus(); field.select(); }
     let ok = false;
     try { ok = document.execCommand('copy'); } catch (e) {}
     U.toast(ok ? 'Link copied' : 'Copy the link from the box');
   }
-  $('shareCreate').addEventListener('click', async () => {
+  // One button: the link already made with these settings, or a new one. A link
+  // that expires is always new, so its days count from now.
+  $('shareCopy').addEventListener('click', async () => {
+    const role = $('shareRole').value, includeDocs = $('shareDocs').checked, days = $('shareExpiry').value;
+    const same = !days && SHARES.find(s => s.active && !s.expiresAt && (s.role || 'view') === role && s.includeDocs === includeDocs);
+    if (same) return copyShare(same.shareId);
+    $('shareCopy').disabled = true;
     try {
-      const v = $('shareExpiry').value;
-      const { share } = await post(`/api/boards/${boardId()}/shares`,
-        { includeDocs: $('shareDocs').checked, expiresInDays: v ? Number(v) : null, role: $('shareRole').value });
+      const { share } = await post(`/api/boards/${boardId()}/shares`, { includeDocs, expiresInDays: days ? Number(days) : null, role });
       SHARES.unshift(share);
       renderShares();
-      copyShare(share.shareId);
-    } catch (e) { U.toast(e.message); }
+      await copyShare(share.shareId);
+    } catch (e) { U.toast(e.message); } finally { $('shareCopy').disabled = false; }
   });
   $('shareList').addEventListener('click', async (e) => {
     const c = e.target.closest('[data-copy]');
