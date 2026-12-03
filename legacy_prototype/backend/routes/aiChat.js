@@ -141,13 +141,27 @@ router.post('/send', requireAuth, async (req, res) => {
   let userProof, botProof, lastCleanResponse, userMsgId, botMsgId, channelId;
   let contextIds = [];
   try {
-    const resHistory = await query(`
-      SELECT role, content FROM ai_conversations
-      WHERE session_id = $1 AND user_id = $2 AND role IN ('user', 'assistant')
-      ORDER BY created_at ASC
-      LIMIT 20
-    `, [activeSession, userId]);
+    // The history and the agent that answered last are independent reads, so
+    // they share one round trip's worth of wall time.
+    const [resHistory, resLastAgent] = await Promise.all([
+      query(`
+        SELECT role, content FROM ai_conversations
+        WHERE session_id = $1 AND user_id = $2 AND role IN ('user', 'assistant')
+        ORDER BY created_at ASC
+        LIMIT 20
+      `, [activeSession, userId]),
+      // Who answered the previous turn, so a follow-up ("what about IBM?")
+      // stays with the specialist who has the thread. New chats have none.
+      sessionId
+        ? query(`
+            SELECT assigned_agent FROM executions
+            WHERE conversation_id = $1 AND user_id = $2
+            ORDER BY created_at DESC LIMIT 1
+          `, [activeSession, userId]).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] })
+    ]);
     const history = resHistory.rows;
+    const lastAgentId = resLastAgent.rows[0] ? resLastAgent.rows[0].assigned_agent : null;
 
     // Linked conversations. The client sends its current chip list; when it
     // sends none (older clients, API callers) the stored links stand.
@@ -176,6 +190,7 @@ router.post('/send', requireAuth, async (req, res) => {
     const result = await chatWithPersona(personaId, goalForAgent, history, {
       userId,
       sessionId: activeSession,
+      lastAgentId,
       webAccess: web !== false, // composer WEB toggle; default on for API callers that don't send it
       studyMode: study === true  // composer STUDY toggle; off unless explicitly asked for
     });
@@ -322,6 +337,12 @@ router.post('/send', requireAuth, async (req, res) => {
       };
     }
 
+    // Who actually answered. Plato routes to specialists, so in a Plato chat
+    // this is often not the chat's persona — and the chat labelled every reply
+    // "Plato" because it was never told otherwise.
+    const answering = getPersona(result.delegatedAgent) || persona;
+    const answeringId = getPersona(result.delegatedAgent) ? String(result.delegatedAgent).toLowerCase() : personaId;
+
     res.json({
       sessionId: activeSession,
       persona: {
@@ -329,6 +350,7 @@ router.post('/send', requireAuth, async (req, res) => {
         name: persona.name,
         avatar: persona.avatar
       },
+      agent: { id: answeringId, name: answering.name, avatar: answering.avatar },
       response: result.cleanResponse,
       // The run behind this answer — the chat's thumbs rate it
       // (POST /api/executions/:id/feedback). Null for a reply no run produced.
@@ -495,7 +517,10 @@ router.get('/history/:sessionId', requireAuth, async (req, res) => {
           .lookupByMessages({ query, userId: req.user.id, messageIds: botIds });
         for (const m of messages) {
           const hit = m.role === 'assistant' && byMsg.get(String(msgIdByConv.get(m.id)));
-          if (hit) { m.executionId = hit.executionId; m.rating = hit.rating; }
+          if (hit) {
+            m.executionId = hit.executionId; m.rating = hit.rating;
+            if (hit.agentId && getPersona(hit.agentId)) m.agentId = String(hit.agentId).toLowerCase();
+          }
         }
       } catch (err) { console.warn('feedback lookup failed:', err.message); }
     }

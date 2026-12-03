@@ -3,6 +3,7 @@ const { route } = require('./agents/PlatoOrchestrator');
 const { getAgentConfig } = require('./agents/AgentRegistry');
 const { SentinelAgent, classifyFraudSeverity } = require('./agents/SentinelAgent');
 const Sayings = require('./Sayings');
+const { listPersonas, getPersona } = require('./personas');
 
 const FRAUD_TAG = '[FRAUD_DETECTED]';
 
@@ -152,6 +153,43 @@ const GREETING_RE = new RegExp(
   'i'
 );
 
+// ── Addressing an agent by name ────────────────────────────────
+// "@rasha …" was the only form that reached a specialist directly. People
+// don't write that: they write "ask rasha to find me jobs" or "rasha, look at
+// this". Those fell through to capability scoring, which might or might not
+// land on the agent the user named — and said nothing either way.
+//
+// Returns { agentId, goal } for the agent the message is addressed to, or null.
+// `goal` drops the addressing ("ask rasha to") only when it opens the message;
+// a name mentioned mid-sentence leaves the text as written.
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function addressedAgent(text, agentIds) {
+  const msg = String(text || '');
+  const ids = (agentIds || []).map(id => String(id).toLowerCase()).filter(Boolean);
+  if (!msg.trim() || ids.length === 0) return null;
+  const names = ids.map(escapeRe).join('|');
+
+  const forms = [
+    // "@rasha review my cv"
+    new RegExp(`^\\s*@(${names})\\b[\\s,:]*([\\s\\S]*)$`, 'i'),
+    // "rasha, find me jobs" · "hey rasha: …"
+    new RegExp(`^\\s*(?:(?:hey|hi|ok|okay|yo)\\s+)?(${names})\\s*[,:]\\s*([\\s\\S]+)$`, 'i'),
+    // "ask rasha to find me jobs" · "can you have rasha look at this"
+    new RegExp(`^\\s*(?:(?:please|pls|can you|could you|would you|will you)\\s+)?` +
+      `(?:ask|tell|get|have|let)\\s+(${names})\\s+(?:to\\s+)?([\\s\\S]+)$`, 'i')
+  ];
+  for (const re of forms) {
+    const m = msg.match(re);
+    if (m && m[2] && m[2].trim()) return { agentId: m[1].toLowerCase(), goal: m[2].trim() };
+  }
+
+  // "I'd like you to ask rasha about this" — routed to Rasha, text unchanged.
+  const mid = msg.slice(0, 200).match(new RegExp(`\\b(?:ask|tell|get|have|let)\\s+(${names})\\b`, 'i'));
+  if (mid) return { agentId: mid[1].toLowerCase(), goal: msg.trim() };
+  return null;
+}
+
 function isGreeting(text) {
   const t = String(text || '')
     .replace(/^@[a-zA-Z0-9_-]+\s+/, '')          // "@nova hi" is still a greeting
@@ -213,14 +251,14 @@ async function chatWithPersona(personaId, userMessage, history = [], options = {
     let goal = userMessage.trim();
     let targetAgentId = null;
 
-    // Check for direct prefix addressing, e.g. "@rasha what should I learn?" or "@aurelius check TSLA"
-    const prefixMatch = goal.match(/^@([a-zA-Z0-9_-]+)\s+(.*)/s);
-    if (prefixMatch) {
-      const candidateId = prefixMatch[1].toLowerCase();
-      const config = await getAgentConfig(candidateId);
+    // Direct addressing by name: "@rasha what should I learn?", "ask rasha to
+    // find me jobs", "aurelius, check TSLA". See addressedAgent.
+    const addressed = addressedAgent(goal, listPersonas().map(p => p.id));
+    if (addressed) {
+      const config = await getAgentConfig(addressed.agentId);
       if (config && config.isDirectAddressable) {
-        targetAgentId = candidateId;
-        goal = prefixMatch[2].trim();
+        targetAgentId = addressed.agentId;
+        goal = addressed.goal;
       }
     }
 
@@ -233,6 +271,17 @@ async function chatWithPersona(personaId, userMessage, history = [], options = {
           targetAgentId = cleanPersona;
         }
       }
+    }
+
+    // A follow-up in a conversation a specialist is already handling. Offered to
+    // the router as a fallback only: a message that clearly belongs to another
+    // agent still goes there, but one that matches nobody ("what about IBM?")
+    // stays with the agent who has the thread instead of dropping back to Plato.
+    let stickyAgentId = null;
+    const last = String(options.lastAgentId || '').toLowerCase();
+    if (!targetAgentId && last && last !== 'plato' && getPersona(last)) {
+      const config = await getAgentConfig(last);
+      if (config && config.isDirectAddressable) stickyAgentId = last;
     }
 
     // "think hard" and friends: the user asking for more effort than usual.
@@ -268,6 +317,7 @@ async function chatWithPersona(personaId, userMessage, history = [], options = {
       conversationId: options.sessionId || 'default_session',
       conversationHistory: history,
       targetAgentId,
+      stickyAgentId,
       allowWeb: options.webAccess !== false,
       studyMode: options.studyMode === true, // composer STUDY toggle → card-format answers
 
@@ -347,6 +397,7 @@ async function chatWithPersona(personaId, userMessage, history = [], options = {
 
 module.exports = {
   chatWithPersona,
+  addressedAgent,
   FRAUD_TAG,
   classifyFraudSeverity
 };

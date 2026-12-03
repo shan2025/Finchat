@@ -1,6 +1,6 @@
 # Sprint AD — Harness-grade agent runtime
 
-**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction; migration 066 not yet run on production). Phases 3–7 planned
+**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction). Phase 3 built (approved runs continue the same execution). Both need migration 066 on production. Phases 4–7 planned
 **Written:** 2026-11-27, against `d7876b8`
 
 ---
@@ -358,6 +358,38 @@ Deferred from this phase:
 - `sweepStaleExecutions` may resume, rather than fail, a **mission** run whose last
   message is a completed tool result (a process killed mid-run by a Render
   restart). Chat runs still fail: the user has gone.
+
+**Built 2026-11-27 (needs migration 066 on production to take effect).**
+
+- `services/cognitive/resumeState.js` rebuilds the loop's results from the
+  transcript, with the same entries, call ids and turn groups. A later tool row
+  for the same call id replaces the earlier one, and a summary row replaces the
+  first N entries, as `compaction@N` records.
+- When a run parks, it records on the row (`metrics`) when it parked, its step
+  number, its token discount, and the call waiting for approval. The gated call
+  gets a permanent id first.
+- `resumeExecution` moves the **same** row waiting → running and calls `run`
+  with `resume`. The run doesn't create a row and doesn't rewrite the goal. It
+  restores its results, plan flag and discount, and runs the approved call
+  before the next turn; that call's real result replaces the "requires
+  approval" error under the same id. The wait counts as stall time, so the
+  runtime ceiling isn't breached after an approval that took hours. Step
+  numbers keep rising, so the approve route still finds the newest waiting entry.
+- **Fallback:** a run with no transcript (parked before Phase 2, or while 066
+  hasn't run) resumes the old way: a new execution under the remaining budget,
+  with the original closed as `resumed`.
+- Checked on PGlite: a transcript written by `Transcript.js` through the real
+  repository reads back and rebuilds identical to the in-memory list (`jsonb`
+  returns parsed, `turn` as text), and the approved result replaces the error
+  with no duplicate entry.
+
+Not done:
+- **Resuming mission runs after a crash** (the second bullet above).
+- **Rejection still cancels the run** (`/reject`) rather than continuing it with
+  the refusal; that's the current contract.
+- **Conversation history isn't saved in the transcript,** so a resumed chat run
+  has the goal and its own results but not the earlier chat turns — the same as
+  the old resume.
 
 ### Phase 4 — Permissions that fail closed
 

@@ -147,6 +147,11 @@ body.queue #zoomWrap { display: block; }
 .airow textarea { resize: none; min-height: 44px; max-height: 140px; }
 .airow .bx-btn { height: 44px; flex: none; }
 .airow .bx-ibtn { height: 44px; width: 38px; }
+.task-destinations { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:12px 0; }
+.task-choices { display:grid; align-content:start; gap:4px; max-height:36vh; overflow:auto; }
+.task-choices button { justify-content:flex-start; text-align:left; overflow-wrap:anywhere; height:auto; min-height:36px; }
+#taskShareModal [aria-pressed="true"] { border-color:var(--bx-blue); color:var(--bx-blue); }
+@media(max-width:480px) { .task-destinations { grid-template-columns:1fr; } .task-choices { max-height:22vh; } }
 .sharemore { margin-top: 12px; }
 .sharemore summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--bx-fg-2); margin-bottom: 8px; }
 .aimsg.me.live { opacity: .75; }
@@ -239,6 +244,7 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
 <div class="bx-menu" id="boardMenu">
   <button data-bm="rename"><span class="material-symbols-outlined">edit</span>Rename board</button>
   <button data-bm="toMap"><span class="material-symbols-outlined">account_tree</span>Convert to a mind map</button>
+  <button data-bm="freshMap" hidden><span class="material-symbols-outlined">account_tree</span>Make a new mind map</button>
   <button data-bm="fromMap"><span class="material-symbols-outlined">add_box</span>New board from a mind map</button>
   <button data-bm="delete" style="color:var(--bx-danger)"><span class="material-symbols-outlined">delete</span>Delete this board</button>
 </div>
@@ -286,11 +292,32 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
   </div>
 </div>
 
+<div class="bx-modal" id="taskShareModal" role="dialog" aria-modal="true" aria-labelledby="taskShareHeading">
+  <div class="bx-modal-box">
+    <div class="bx-modal-title" id="taskShareHeading">Share a task</div>
+    <label class="bx-label" for="shareTask">Task to copy</label>
+    <select class="bx-field" id="shareTask"></select>
+    <p class="bx-hint">Copies task details, dates, priority and tags. Attached files stay on the original card.</p>
+    <div class="bx-label">Add to</div>
+    <div class="bx-row" id="taskKinds">
+      <button class="bx-btn" data-kind="queue" aria-pressed="true">Queues</button>
+      <button class="bx-btn" data-kind="kanban" aria-pressed="false">Kanban boards</button>
+    </div>
+    <div class="task-destinations">
+      <div class="task-choices" id="taskBoards"></div>
+      <div class="task-choices" id="taskColumns"></div>
+    </div>
+    <div class="bx-hint" id="taskShareStatus" role="status"></div>
+    <div class="bx-modal-acts"><button class="bx-btn" data-close="taskShareModal">Close</button></div>
+  </div>
+</div>
+
 <!-- share -->
 <div class="bx-modal" id="shareModal">
   <div class="bx-modal-box">
     <div class="bx-modal-title" id="shareHead">Share this board</div>
 
+    <button class="bx-btn" id="chooseTaskShare"><span class="material-symbols-outlined">low_priority</span>Copy a task to a queue or board</button>
     <div class="bx-label" style="margin-top:10px">People who can edit</div>
     <div class="bx-row" id="inviteRow" style="align-items:center">
       <input class="bx-field" id="inviteWho" placeholder="Add someone by email or username" autocomplete="off">
@@ -676,6 +703,7 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
     document.title = `${B.board.title} | ${T().brand}`;
     $('boardTitle').value = B.board.title;
     for (const x of ['boardTitle', 'boardMenuBtn', 'shareBtn', 'rail', 'zoombar', 'searchWrap', 'filesBtn', 'mapBtn', 'historyBtn', 'aiBtn']) $(x).hidden = false;
+    document.querySelector('[data-bm="freshMap"]').hidden = !B.board.sourceMapId;
     $('mapBtnLabel').textContent = B.board.sourceMapId ? 'Mind map' : 'Make mind map';
     const n = B.attachments.filter(a => !a.cardId).length;
     $('filesCount').textContent = n ? `Files (${n})` : 'Files';
@@ -1666,6 +1694,7 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
     if (b.dataset.bm === 'rename') { $('boardTitle').focus(); $('boardTitle').select(); }
     if (b.dataset.bm === 'fromMap') openFromMap();
     if (b.dataset.bm === 'toMap') $('mapBtn').click();
+    if (b.dataset.bm === 'freshMap') makeMindMap(true);
     if (b.dataset.bm === 'delete' && await confirmBox(...deleteWords())) {
       try { await del('/api/boards/' + boardId()); U.toast(isQueue() ? 'Queue deleted' : 'Board deleted'); showGallery(); } catch (err) { U.toast(err.message); }
     }
@@ -1834,6 +1863,7 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
       ${addFilesHTML()}`;
     $('dBody').innerHTML = `
       <input class="bx-field bx-title-input" id="dTitle" value="${esc(k.title)}" maxlength="200" aria-label="${queue ? 'Task' : 'Card'} title">
+      ${GUEST ? '' : '<button class="bx-btn sm" id="shareDrawerTask"><span class="material-symbols-outlined">share</span>Share task</button>'}
       ${queue ? queueStatusHTML(k, col) : ''}
       <div class="bx-label">Summary</div>
       <textarea class="bx-field" id="dSummary" rows="2" maxlength="600" placeholder="One or two lines shown on the ${queue ? 'task' : 'card'}">${esc(k.summary)}</textarea>
@@ -1926,6 +1956,7 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
 
   function wireDrawer(k) {
     const on = (id, ev, fn) => $(id).addEventListener(ev, fn);
+    if (!GUEST) on('shareDrawerTask', 'click', () => openTaskShare(k.cardId));
     on('dTitle', 'change', () => saveCard(k, { title: $('dTitle').value.trim() || (isQueue() ? 'Untitled task' : 'Untitled card') }).then(() => { $('dWhere').textContent = $('dWhere').textContent; }));
     on('dTitle', 'keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
     on('dSummary', 'change', () => saveCard(k, { summary: $('dSummary').value }));
@@ -2148,18 +2179,19 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
   });
 
   // ── board ⇄ mind map ───────────────────────────────────────
-  $('mapBtn').addEventListener('click', async () => {
-    if (!B) return;
-    if (!B.board.sourceMapId && !(await confirmBox(`Make a mind map from this ${isQueue() ? 'queue' : 'board'}?`, isQueue()
+  $('mapBtn').addEventListener('click', () => makeMindMap(false));
+  async function makeMindMap(fresh) {
+    if (!B || $('mapBtn').disabled) return;
+    if ((fresh || !B.board.sourceMapId) && !(await confirmBox(`Make a mind map from this ${isQueue() ? 'queue' : 'board'}?`, isQueue()
       ? 'The queue becomes the centre, each person a branch and their tasks its nodes, in order — files and links come along. It is a copy: the queue itself is not changed.'
       : 'The board becomes the centre, columns become branches and cards become nodes — files and links come along. It is a copy: the board itself is not changed.',
       'Make mind map', { danger: false }))) return;
     $('mapBtn').disabled = true;
     try {
-      const { mapId } = await post(`/api/boards/${boardId()}/mind-map`);
+      const { mapId } = await post(`/api/boards/${boardId()}/mind-map`, { fresh });
       location.href = 'finchat_mindmap.html?map=' + encodeURIComponent(mapId);
     } catch (err) { U.toast(err.message); $('mapBtn').disabled = false; }
-  });
+  }
 
   // ── built by AI ────────────────────────────────────────────
   // Multipart, so no JSON Content-Type — the browser sets the boundary.
@@ -2208,10 +2240,107 @@ body[data-theme="dark"] .htag.guest { background: #3a3215; color: #f5dc7a; borde
   });
 
   // ── share: people + links ──────────────────────────────────
+  // Each branch can be opened with a mouse, keyboard or touch.
+  let picker = null;
+  const pickerStatus = (message) => { $('taskShareStatus').textContent = message; };
+  function pickBoard(destination) {
+    if (picker.busy || picker.destination === destination) return;
+    picker.destination = destination;
+    for (const b of $('taskBoards').querySelectorAll('button')) {
+      b.setAttribute('aria-pressed', String(b.dataset.board === destination.boardId));
+    }
+    const queue = destination.kind === 'queue';
+    $('taskColumns').innerHTML = destination.columns.map(c =>
+      `<button class="bx-btn" data-column="${esc(c.columnId)}">Add to ${esc(c.title)}</button>`).join('');
+    pickerStatus(destination.columns.length
+      ? (queue ? 'Choose a lane. The task joins the back of its queue.' : 'Choose a column for the copy.')
+      : (queue ? 'This queue has no lanes yet.' : 'This board has no columns yet.'));
+  }
+  function pickKind(kind) {
+    if (!picker || picker.busy || !picker.boards || picker.kind === kind) return;
+    picker.kind = kind;
+    picker.destination = null;
+    for (const b of $('taskKinds').querySelectorAll('button')) {
+      b.setAttribute('aria-pressed', String(b.dataset.kind === kind));
+    }
+    const choices = picker.boards.filter(b => (b.kind || 'kanban') === kind && b.boardId !== picker.source);
+    $('taskBoards').innerHTML = choices.map(b =>
+      `<button class="bx-btn" data-board="${esc(b.boardId)}" aria-pressed="false">${esc(b.title)}</button>`).join('');
+    $('taskColumns').replaceChildren();
+    const label = kind === 'queue' ? 'queue' : 'board';
+    pickerStatus(choices.length ? 'Choose a ' + label + '.' : 'No other editable ' + label + 's available.');
+  }
+  async function openTaskShare(cardId) {
+    if (GUEST || !B || !B.cards.length || picker?.busy) return;
+    closeModal('shareModal');
+    const state = picker = { source: boardId(), boards: null, busy: false };
+    $('shareTask').innerHTML = colsSorted().map(col =>
+      `<optgroup label="${esc(col.title)}">${cardsIn(col.columnId).map(k =>
+        `<option value="${esc(k.cardId)}">${esc(k.title)}</option>`).join('')}</optgroup>`).join('');
+    if (cardId) $('shareTask').value = cardId;
+    $('shareTask').disabled = false;
+    $('taskBoards').replaceChildren();
+    $('taskColumns').replaceChildren();
+    $('taskKinds').hidden = true;
+    pickerStatus('Loading destinations…');
+    openModal('taskShareModal', () => $('shareTask').focus());
+    try {
+      const { boards } = await api('/api/boards/destinations');
+      if (picker !== state) return;
+      state.boards = boards;
+      $('taskKinds').hidden = false;
+      pickKind('queue');
+    } catch (err) { if (picker === state) pickerStatus(err.message); }
+  }
+  $('chooseTaskShare').addEventListener('click', () => openTaskShare(SELECTED));
+  for (const event of ['pointerover', 'click']) {
+    $('taskShareModal').addEventListener(event, e => {
+      if (!picker?.boards || picker.busy || (event === 'pointerover' && e.pointerType !== 'mouse')) return;
+      const b = e.target.closest('button');
+      if (b?.dataset.kind) pickKind(b.dataset.kind);
+      if (b?.dataset.board) pickBoard(picker.boards.find(d => d.boardId === b.dataset.board));
+    });
+  }
+  $('taskColumns').addEventListener('click', async e => {
+    const button = e.target.closest('[data-column]');
+    const state = picker;
+    if (!button || !state || state.busy || state.source !== boardId()) return;
+    const destination = state.destination;
+    const lane = destination.columns.find(c => c.columnId === button.dataset.column);
+    const taskId = $('shareTask').value;
+    state.busy = true;
+    $('shareTask').disabled = true;
+    $('taskColumns').querySelectorAll('button').forEach(b => { b.disabled = true; });
+    pickerStatus('Adding task…');
+    try {
+      const source = await api('/api/boards/' + encodeURIComponent(state.source));
+      const task = source.cards.find(c => c.cardId === taskId);
+      if (!task) throw new Error('This task is no longer on the board.');
+      const { title, summary, detail, tags, priority, color, startDate, endDate } = task;
+      await post('/api/boards/' + encodeURIComponent(destination.boardId) + '/cards', {
+        columnId: lane.columnId, title, summary, detail, tags, priority, color, startDate, endDate
+      });
+      $('taskKinds').hidden = true;
+      $('taskBoards').replaceChildren();
+      $('taskColumns').replaceChildren();
+      pickerStatus(`Added “${title}” to ${destination.title} → ${lane.title}. `);
+      const link = document.createElement('a');
+      link.href = '?board=' + encodeURIComponent(destination.boardId);
+      link.textContent = destination.kind === 'queue' ? 'Open queue' : 'Open board';
+      $('taskShareStatus').append(link);
+      if ($('taskShareModal').classList.contains('open')) link.focus();
+    } catch (err) {
+      pickerStatus(err.message);
+      $('shareTask').disabled = false;
+      $('taskColumns').querySelectorAll('button').forEach(b => { b.disabled = false; });
+    } finally { state.busy = false; }
+  });
+
   let SHARES = [];
   const isOwner = () => B && B.board.access === 'owner';
   const shareUrl = (s) => location.origin + s.path;
   $('shareBtn').addEventListener('click', async () => {
+    $('chooseTaskShare').disabled = !B.cards.length;
     openModal('shareModal');
     const owner = isOwner();
     // Editors see who has access and can leave; links and invites are the owner's.

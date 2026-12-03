@@ -68,14 +68,15 @@ describe('message ↔ run link', () => {
 
   test('lookupByMessages maps each message to its run and rating', async () => {
     const q = fakeQuery([
-      { execution_id: 'e1', message_id: 'm1', rating: '1' },
-      { execution_id: 'e2', message_id: 'm2', rating: '-1' },
+      { execution_id: 'e1', assigned_agent: 'rasha', message_id: 'm1', rating: '1' },
+      { execution_id: 'e2', assigned_agent: 'plato', message_id: 'm2', rating: '-1' },
       { execution_id: 'e3', message_id: 'm3', rating: null }
     ]);
     const map = await lookupByMessages({ query: q, userId: 'u1', messageIds: ['m1', 'm2', 'm3', null] });
-    assert.deepEqual(map.get('m1'), { executionId: 'e1', rating: 1 });
-    assert.deepEqual(map.get('m2'), { executionId: 'e2', rating: -1 });
-    assert.deepEqual(map.get('m3'), { executionId: 'e3', rating: null });
+    // agentId: who wrote the answer, so a reopened chat labels it correctly.
+    assert.deepEqual(map.get('m1'), { executionId: 'e1', agentId: 'rasha', rating: 1 });
+    assert.deepEqual(map.get('m2'), { executionId: 'e2', agentId: 'plato', rating: -1 });
+    assert.deepEqual(map.get('m3'), { executionId: 'e3', agentId: null, rating: null });
     assert.match(q.calls[0].sql, /WHERE user_id = \$1/);
     assert.deepEqual(q.calls[0].params, ['u1', ['m1', 'm2', 'm3']]);
   });

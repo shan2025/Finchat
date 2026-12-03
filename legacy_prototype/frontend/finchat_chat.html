@@ -132,6 +132,15 @@
   .read-receipt.read { color:var(--accent-blue); }
   .hash-tag { font-family:var(--mono); font-size:9px; color:var(--text3); cursor:help; padding:1px 5px; border-radius:4px; background:var(--surface2); border:1px solid var(--border); transition:all 0.15s; }
   .hash-tag:hover { border-color:var(--text3); color:var(--text2); }
+  /* Where a sent message stands before it has a proof hash of its own. */
+  .send-state { font-family:var(--mono); font-size:10px; display:inline-flex; align-items:center; gap:6px; color:var(--text3); }
+  .send-state.sending::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; animation:sendPulse 1.2s ease-in-out infinite; }
+  .send-state.failed { color:var(--accent-red); }
+  .send-state.stopped { color:var(--text3); }
+  .send-state button { font:inherit; color:inherit; background:none; border:1px solid currentColor; border-radius:999px; padding:1px 8px; cursor:pointer; opacity:.85; }
+  .send-state button:hover { opacity:1; }
+  @keyframes sendPulse { 0%,100% { opacity:.25 } 50% { opacity:1 } }
+  @media (prefers-reduced-motion: reduce) { .send-state.sending::before { animation:none; opacity:.6; } }
   .chain-status { font-family:var(--mono); font-size:9px; display:flex; align-items:center; gap:3px; }
   .chain-status.pending { color:var(--accent-amber); }
   .chain-status.confirmed { color:var(--accent-green); }
@@ -1731,7 +1740,10 @@
         }
 
         const userAv = userAvatarMarkup();
-        const botAv = `<div class="avatar" style="width:32px;height:32px;background:#efe8de;display:flex;align-items:center;justify-content:center;border-radius:50%;overflow:hidden;border:1px solid var(--border);flex-shrink:0">${p.avatar}</div>`;
+        // The agent that wrote this answer — a specialist Plato routed to, not
+        // necessarily the chat's own persona.
+        const author = (!isUser && msg.agentId && PERSONAS[msg.agentId]) || p;
+        const botAv = `<div class="avatar" style="width:32px;height:32px;background:#efe8de;display:flex;align-items:center;justify-content:center;border-radius:50%;overflow:hidden;border:1px solid var(--border);flex-shrink:0">${author.avatar}</div>`;
 
         const time = new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -1739,7 +1751,7 @@
       <div class="msg-row">
         <div class="msg-avatar-space">${isUser ? userAv : botAv}</div>
         <div class="msg-content">
-          ${!isUser ? `<div class="msg-sender">${p.name}</div>` : ''}
+          ${!isUser ? `<div class="msg-sender">${author.name}</div>` : ''}
           ${fraudNotice}
           <div class="bubble ${riskClass} markdown-body" data-msg-body></div>
           ${(msg.attachments || []).map(a => `
@@ -2484,7 +2496,9 @@
 
     function renderMessage(sender, text, proof, fraud, files, meta) {
       const isUser = sender === 'USER';
-      const p = PERSONAS[activePersona];
+      // A reply is labelled with the agent that wrote it (meta.agentId), which in
+      // a Plato chat is often a specialist Plato handed the question to.
+      const p = (!isUser && meta && meta.agentId && PERSONAS[meta.agentId]) || PERSONAS[activePersona];
       const wrapper = document.createElement('div');
       wrapper.className = `msg-group ${isUser ? 'user' : 'bot'}`;
 
@@ -2551,8 +2565,9 @@
         ${filesHTML}
         <div class="msg-footer">
           <span class="msg-time">${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-          <span class="hash-tag" title="Full hash: ${proof.hash}">🔗 ${proof.hash.substring(0, 10)}…</span>
-          ${chainStatus}
+          ${proof.hash === 'pending-anchor'
+            ? `<span class="send-state sending" title="Waiting for the reply">Sending…</span>`
+            : `<span class="hash-tag" title="Full hash: ${proof.hash}">🔗 ${proof.hash.substring(0, 10)}…</span>${chainStatus}`}
           ${readReceipt}
           <button class="msg-copy" title="Copy message" data-copy="${encodeURIComponent(cleanText)}"><span class="material-symbols-outlined" style="font-size:13px">content_copy</span></button>
           ${isUser ? `<button class="msg-copy" title="Edit & resend" data-edit="${encodeURIComponent(cleanText)}"><span class="material-symbols-outlined" style="font-size:13px">edit</span></button>` : rateButtons(meta && meta.executionId, meta && meta.rating)}
@@ -2770,6 +2785,29 @@
       showToast('Generation stopped by user.', 'info');
     }
 
+    // A message that never got a reply says so, and can go out again as it was.
+    function setSendState(msgEl, state, detail) {
+      const el = msgEl && msgEl.querySelector('.send-state');
+      if (!el) return;
+      el.className = `send-state ${state}`;
+      if (state === 'stopped') {
+        el.title = 'You stopped this reply';
+        el.innerHTML = 'Stopped <button type="button" data-resend>Resend</button>';
+      } else {
+        el.title = detail || 'Not sent';
+        el.innerHTML = 'Not sent <button type="button" data-resend>Retry</button>';
+      }
+      el.querySelector('[data-resend]').onclick = () => {
+        const r = msgEl._resend;
+        if (!r || isSending) return;
+        document.getElementById('msgInput').value = r.text;
+        pendingFiles = [...r.files];
+        renderAttachPreview();
+        msgEl.remove();
+        sendMessage();
+      };
+    }
+
     // ─────────────────────────────────
     // MAIN SEND
     // ─────────────────────────────────
@@ -2868,9 +2906,8 @@
           height: 'pending_' + Date.now(), sender: 'USER', ts: new Date().toISOString()
         };
         const userMsgEl = renderMessage('USER', text, pendingProof, userFraudOpt, files);
-        // mark its chain badge as "anchoring…" until the server proof returns
-        const pendingChainEl = userMsgEl ? userMsgEl.querySelector('.chain-status') : null;
-        if (pendingChainEl) { pendingChainEl.textContent = '⏳'; pendingChainEl.title = 'Anchoring to proof chain…'; }
+        // The bubble shows "Sending…" until the server's proof replaces it.
+        if (userMsgEl) userMsgEl._resend = { text, files };
 
         const typingId = showTyping(text);
 
@@ -2881,6 +2918,7 @@
           // describes images with a vision model, then the agent answers with
           // that context.
           let uploadedAttachments;
+          let uploadError = null;
           if (files.length) {
             try {
               const fd = new FormData();
@@ -2895,11 +2933,26 @@
                 uploadedAttachments = (await upRes.json()).attachments;
               } else {
                 const upErr = await upRes.json().catch(() => ({}));
-                showToast('Attachment processing failed — sending without files. ' + (upErr.error || ''), 'warn');
+                uploadError = upErr.error || `upload failed (${upRes.status})`;
               }
             } catch (upEx) {
-              showToast('Attachment upload error: ' + upEx.message, 'warn');
+              if (upEx.name === 'AbortError') throw upEx;
+              uploadError = upEx.message;
             }
+          }
+
+          // A message that was ONLY the files has nothing left to send once the
+          // upload fails. Sending it anyway posted an empty message, and the
+          // server's "Message required" came back looking like the agent's reply.
+          if (uploadError && !text) {
+            removeTyping(typingId);
+            setSendState(userMsgEl, 'failed', `The file could not be uploaded: ${uploadError}`);
+            showToast(`Couldn't upload the file — nothing was sent. ${uploadError}`, 'warn');
+            setSendButtonMode('send');
+            return;
+          }
+          if (uploadError) {
+            showToast(`Couldn't upload the file — sending your message without it. ${uploadError}`, 'warn');
           }
 
           const body = {
@@ -2931,11 +2984,12 @@
           removeTyping(typingId);
 
           if (!res.ok) {
-            // Leave the user's message visible but flag that it failed to anchor
-            if (pendingChainEl) { pendingChainEl.textContent = '⚠️'; pendingChainEl.title = 'Failed to anchor — server error'; }
-            const errProof = await createProof(data.error || 'Error', 'SYSTEM');
-            const errFraud = { risk: 'LOW', reason: 'System error', indicators: ['API error'] };
-            renderMessage('BOT', data.error || 'Failed to get response', errProof, errFraud, null);
+            // Leave the user's message visible and flag it as not sent. The error
+            // is the server's, not the agent's: it used to be rendered as a reply
+            // in the agent's bubble, so "Message required" read as Plato talking.
+            const errText = data.error || `Server error ${res.status}`;
+            setSendState(userMsgEl, 'failed', errText);
+            showToast(`Not sent: ${errText}`, 'warn');
           } else {
             personaSessions[activePersona] = data.sessionId;
             syncSessionUrl();   // a brand-new chat gets its id on the first reply
@@ -2963,15 +3017,11 @@
             const userIsCheckpoint = userProof.height > 0 && userProof.height % CHECKPOINT_INTERVAL === 0;
             const userFraud = userFraudOpt;
             // Reconcile the optimistic user bubble with the real server proof (do NOT render a second bubble)
-            if (userMsgEl) {
-              const ht = userMsgEl.querySelector('.hash-tag');
-              if (ht) { ht.title = `Full hash: ${userProof.hash}`; ht.textContent = `🔗 ${userProof.hash.substring(0, 10)}…`; }
-              const cs = userMsgEl.querySelector('.chain-status');
-              if (cs) {
-                cs.className = userIsCheckpoint ? 'chain-status confirmed' : 'chain-status';
-                cs.textContent = userIsCheckpoint ? '⚓' : '🔗';
-                cs.title = userIsCheckpoint ? 'Anchored to Solana checkpoint' : 'Chained to proof-of-conversation';
-              }
+            const sendStateEl = userMsgEl && userMsgEl.querySelector('.send-state');
+            if (sendStateEl) {
+              sendStateEl.outerHTML =
+                `<span class="hash-tag" title="Full hash: ${escHtml(userProof.hash)}">🔗 ${escHtml(userProof.hash.substring(0, 10))}…</span>` +
+                `<span class="chain-status${userIsCheckpoint ? ' confirmed' : ''}" title="${userIsCheckpoint ? 'Anchored to Solana checkpoint' : 'Chained to proof-of-conversation'}">${userIsCheckpoint ? '⚓' : '🔗'}</span>`;
             }
             addProofCard(userProof, userFraud, userIsCheckpoint);
             if (userIsCheckpoint) insertCheckpointBanner(userProof.height);
@@ -3000,7 +3050,10 @@
             const botIsCheckpoint = botProof.height > 0 && botProof.height % CHECKPOINT_INTERVAL === 0;
             const botFraud = { risk: 'LOW', reason: 'AI persona response', indicators: ['Trusted AI source'] };
             addProofCard(botProof, botFraud, botIsCheckpoint);
-            const botMsgEl = renderMessage('BOT', data.response, botProof, botFraud, null, { executionId: data.executionId });
+            const botMsgEl = renderMessage('BOT', data.response, botProof, botFraud, null, {
+              executionId: data.executionId,
+              agentId: data.agent && data.agent.id
+            });
             // Model transparency: flag replies that came from the local qwen
             // fallback instead of the Groq cloud primary.
             if (data.inference && data.inference.fallback && botMsgEl) {
@@ -3115,11 +3168,11 @@
         } catch (err) {
           removeTyping(typingId);
           if (err.name === 'AbortError' || err.message?.includes('aborted')) {
-            if (pendingChainEl) { pendingChainEl.textContent = '🛑'; pendingChainEl.title = 'Stopped by user'; }
+            setSendState(userMsgEl, 'stopped');
             setSendButtonMode('send');
             return;
           }
-          if (pendingChainEl) { pendingChainEl.textContent = '⚠️'; pendingChainEl.title = 'Failed to anchor — network error'; }
+          setSendState(userMsgEl, 'failed', 'Could not reach the server: ' + (err.message || 'network error'));
           console.error('AI Service Error:', err);
           showToast('AI Service Error: ' + (err.message || 'Unknown error'), 'danger');
         }

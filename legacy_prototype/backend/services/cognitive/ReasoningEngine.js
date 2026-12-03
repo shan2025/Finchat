@@ -272,6 +272,11 @@ function salvageResponse(rawContent, {
 } = {}) {
   let fallbackResponse = String(rawContent || '').trim() || GENERIC_EMPTY;
   let salvaged = false;
+  // Where the text came from: 'response' (a real answer field), 'thought' (the
+  // model's reasoning), 'prose' (scaffolding stripped off, whatever was left)
+  // or 'generic' (nothing usable). Callers use it to decide whether the text is
+  // fit to show the user at all.
+  let source = String(rawContent || '').trim() ? 'prose' : 'generic';
   const isSubstantial = (s) => typeof s === 'string' && s.trim().length >= 40;
 
   try {
@@ -283,10 +288,13 @@ function salvageResponse(rawContent, {
       if (body) {
         fallbackResponse = body;
         salvaged = isSubstantial(body);
+        source = 'response';
       } else {
-        // `thought` is reasoning scaffolding, not the answer — deliver it as a
-        // last resort but do NOT treat it as a successfully salvaged report.
-        fallbackResponse = pickString(maybeObj.thought) || GENERIC_FORMAT;
+        // `thought` is reasoning scaffolding, not the answer — never counted as
+        // salvaged, and marked so reason() asks for a real answer instead.
+        const thought = pickString(maybeObj.thought);
+        fallbackResponse = thought || GENERIC_FORMAT;
+        source = thought ? 'thought' : 'generic';
       }
     }
   } catch (e) {
@@ -301,6 +309,7 @@ function salvageResponse(rawContent, {
     if (end > 0) {
       fallbackResponse = unescapeJsonString(rest.slice(0, end));
       salvaged = isSubstantial(fallbackResponse);
+      source = 'response';
     } else {
       // 2) A TRUNCATED "response":"… with no closing quote — take everything after
       //    the opening quote. This is the case that turned Rasha's finished report
@@ -309,18 +318,54 @@ function salvageResponse(rawContent, {
       if (truncated && truncated[1]) {
         fallbackResponse = unescapeJsonString(truncated[1]);
         salvaged = isSubstantial(fallbackResponse);
+        source = 'response';
       } else {
         // 3) Last resort: strip the JSON scaffolding and keep whatever prose remains.
         //    Unreliable, so this is NOT counted as a salvaged report.
-        fallbackResponse = fallbackResponse
+        const stripped = fallbackResponse
           .replace(/\{?\s*"thought"\s*:\s*"[^"]*"\s*,?\s*/i, '')
           .replace(/[\{\}]/g, '')
-          .trim() || GENERIC_FORMAT;
+          .trim();
+        fallbackResponse = stripped || GENERIC_FORMAT;
+        source = stripped ? 'prose' : 'generic';
       }
     }
   }
-  return { response: fallbackResponse, salvaged };
+  return { response: fallbackResponse, salvaged, source };
 }
+
+/**
+ * Does this text read as the model talking to itself rather than to the user?
+ *
+ * A turn that cannot be parsed sometimes leaves nothing but the model's own
+ * deliberation — "The user has attached their resume… Per the resume rule, I
+ * must first store it… Actually, I should be efficient" — and that was shown to
+ * the user as the answer. One marker alone is not enough (an answer can say "I
+ * should mention…"); two together are a reliable sign.
+ */
+const DELIBERATION_MARKERS = [
+  /^\s*(?:the\s+)?user\s+(?:has|is|wants|asked|asks|attached|prefers|needs)\b/i,
+  /\bthe user(?:'s)?\s+(?:has|is asking|wants|asked|asks|attached|prefers|needs|request)\b/i,
+  /\b(?:the|my|this)\s+(?:instruction|instructions|guidance|constraint|system prompt|rules?)\s+(?:says?|said|is|are|requires?)\b/i,
+  /\bper the [\w\s-]{1,30}\b(?:rule|instruction|guidance|preference)s?\b/i,
+  /\bI (?:must|should|need to|will|'ll) (?:first )?(?:call|use|save|store|invoke|respond|run)\b/i,
+  /\bActually,? I (?:should|need|will|must)\b/i,
+  /\b(?:call|calling|called) (?:the |a |this )?[\w-]+ tool\b/i,
+  /\btool (?:result|call|output)s?\b/i,
+  /\b(?:in the next (?:step|turn)|next turn)\b/i
+];
+
+function looksLikeDeliberation(text) {
+  const t = String(text || '');
+  if (!t.trim()) return false;
+  const hits = DELIBERATION_MARKERS.filter(re => re.test(t)).length;
+  return hits >= 2;
+}
+
+const PLAIN_ANSWER_NOTE =
+  'Your last replies could not be read. Write your final answer to the user now, in plain ' +
+  'markdown — not JSON — using the information already gathered above. Write only the answer ' +
+  'itself: do not describe your reasoning, these instructions, or which tools you would call.';
 
 async function reason({ messages, temperature = 0.7, model = null, workload = 'chat',
                        userId = null, agentId = null, preferProvider = null }) {
@@ -491,10 +536,47 @@ async function reason({ messages, temperature = 0.7, model = null, workload = 'c
   // `salvaged` stays false only when we could NOT recover real content; it drives
   // the `fallback` flag below, which CognitiveCore maps to completion_reason
   // ('natural' when we delivered a real answer, 'error' when we truly failed).
-  const { response: fallbackResponse, salvaged } = salvageResponse(rawContent, { GENERIC_EMPTY, GENERIC_FORMAT });
+  const salvage = salvageResponse(rawContent, { GENERIC_EMPTY, GENERIC_FORMAT });
+  let fallbackResponse = salvage.response;
+  let salvaged = salvage.salvaged;
+  let extraTokens = { tokens: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0 };
 
   if (salvaged) {
     console.warn('✅ ReasoningEngine: salvaged a real response from malformed JSON — delivering as natural.');
+  } else if (salvage.source !== 'prose' || looksLikeDeliberation(fallbackResponse)) {
+    // What is left is the model's reasoning, or nothing at all — never fit to
+    // show. Ask once more, for plain text this time: a model that cannot hold
+    // the JSON shape can usually still write the answer.
+    try {
+      const plain = await runInference({
+        messages: [...messages, { role: 'user', content: PLAIN_ANSWER_NOTE }],
+        temperature: 0.3,
+        jsonMode: false,
+        model,
+        workload,
+        feature: workload,
+        preferProvider,
+        userId,
+        agentId
+      });
+      extraTokens = {
+        tokens: plain.tokens || 0,
+        promptTokens: plain.promptTokens || 0,
+        completionTokens: plain.completionTokens || 0,
+        cachedTokens: plain.cachedTokens || 0
+      };
+      const text = String(plain.content || '').trim();
+      if (text.length >= 40 && !text.startsWith('{') && !looksLikeDeliberation(text)) {
+        fallbackResponse = text;
+        salvaged = true;
+        console.warn('✅ ReasoningEngine: recovered a plain-text answer after the JSON turn failed.');
+      } else {
+        fallbackResponse = GENERIC_FORMAT;
+      }
+    } catch (plainErr) {
+      console.warn(`⚠️ ReasoningEngine: plain-text answer attempt failed: ${plainErr.message}`);
+      fallbackResponse = GENERIC_FORMAT;
+    }
   }
 
   return {
@@ -508,10 +590,11 @@ async function reason({ messages, temperature = 0.7, model = null, workload = 'c
     raw: firstResult.content,
     provider: firstResult.provider,
     model: firstResult.model,
-    tokens: firstResult.tokens || 0,
-    promptTokens: firstResult.promptTokens || 0,
-    completionTokens: firstResult.completionTokens || 0,
-    cachedTokens: firstResult.cachedTokens || 0,
+    // Plus the plain-text attempt, when one ran: it is a real call on the budget.
+    tokens: (firstResult.tokens || 0) + extraTokens.tokens,
+    promptTokens: (firstResult.promptTokens || 0) + extraTokens.promptTokens,
+    completionTokens: (firstResult.completionTokens || 0) + extraTokens.completionTokens,
+    cachedTokens: (firstResult.cachedTokens || 0) + extraTokens.cachedTokens,
     retried: true,
     // A recovered report is a real answer — let CognitiveCore record it as
     // 'natural' so the mission delivers it instead of an "error" notification.
@@ -564,5 +647,6 @@ module.exports = {
   reasonNative,
   parseActionResponse,
   salvageResponse,
+  looksLikeDeliberation,
   VALID_ACTIONS
 };

@@ -133,6 +133,10 @@ router.get('/', requireAuth, handle('list boards', async (req, res) => {
   })) });
 }));
 
+router.get('/destinations', requireUser, handle('list planning destinations', async (req, res) => {
+  res.json({ boards: await Boards.listDestinations(req.user.id) });
+}));
+
 router.post('/', requireAuth, handle('create the board', async (req, res) => {
   const boardId = await Boards.createBoard(req.user.id, req.body || {});
   res.status(201).json({ ok: true, boardId });
@@ -170,7 +174,7 @@ router.post('/generate', requireAuth, (req, res, next) => {
 }));
 
 router.post('/:boardId/mind-map', requireAuth, handle('make a mind map from the board', async (req, res) => {
-  const out = await Boards.toMindMap(req.user.id, req.params.boardId);
+  const out = await Boards.toMindMap(req.user.id, req.params.boardId, { fresh: req.body?.fresh === true });
   res.status(out.existed ? 200 : 201).json({ ok: true, ...out });
 }));
 

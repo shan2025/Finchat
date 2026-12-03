@@ -282,7 +282,11 @@
       (act ? ' aria-current="page"' : '') + '>' +
       '<span class="material-symbols-outlined" style="font-size:20px;' + (act ? "font-variation-settings:'FILL' 1;" : '') + '">' + icon + '</span> ' + label + '</a>';
   }
+  // Modules that have not shipped yet (Governance, Support) stay out of the
+  // rail; set to true to list them again with their SOON badge.
+  var SHOW_SOON = false;
   function soonItem(icon, label) {
+    if (!SHOW_SOON) return '';
     return '<div class="sbn-item sbn-soon"><span class="material-symbols-outlined" style="font-size:20px;">' + icon + '</span> <span style="flex:1;">' + label + '</span> <span class="sbn-soonbadge">SOON</span></div>';
   }
 

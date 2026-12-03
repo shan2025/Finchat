@@ -447,7 +447,8 @@
       cands = inField.concat(rest).slice(0, Math.max(4, inField.length));
     } else cands = cands.slice(0, 4);
     return cands.map(function (c) {
-      var nm = cap2(c.agentId), pct = Math.round((Number(c.finalScore) || 0) * 100);
+      // Not named `pct`: that would shadow the pct() formatter used for the history line.
+      var nm = cap2(c.agentId), score = Math.round((Number(c.finalScore) || 0) * 100);
       var racing = !!(field && field.indexOf(c.agentId) >= 0);
       var h = c.history;
       var hist = c.hasHistory && h
@@ -456,11 +457,11 @@
         : ' It has no ' + tt + ' track record yet, so this is capability alone.';
       var head;
       // A routing score out of 100, not a probability — never written as "%".
-      if (field) head = racing ? nm + ' made the field for this ' + tt + ' race with a match score of ' + pct + ' (70% capability, 30% past results).'
-        : nm + ' scored ' + pct + ', not enough to make the field.';
+      if (field) head = racing ? nm + ' made the field for this ' + tt + ' race with a match score of ' + score + ' (70% capability, 30% past results).'
+        : nm + ' scored ' + score + ', not enough to make the field.';
       else head = c.agentId === chosen
-        ? 'Plato picked ' + nm + ' for this ' + tt + ' question with a match score of ' + pct + ' (70% capability, 30% past results).'
-        : nm + ' scored ' + pct + ', behind ' + cap2(best.agentId) + ' at ' + Math.round((Number(best.finalScore) || 0) * 100) + '.';
+        ? 'Plato picked ' + nm + ' for this ' + tt + ' question with a match score of ' + score + ' (70% capability, 30% past results).'
+        : nm + ' scored ' + score + ', behind ' + cap2(best.agentId) + ' at ' + Math.round((Number(best.finalScore) || 0) * 100) + '.';
       // Why it matched, in words: how well it is built for this kind of question,
       // and which of its keywords the question used. Older runs recorded only the
       // bare number, so fall back to that.
@@ -469,7 +470,7 @@
         ? (p.fit ? ' Built for ' + tt + ' questions (fit ' + p.fit + ' of 3).' : ' Not built for ' + (tt || 'this kind of') + ' questions.') +
           (p.keywords && p.keywords.length ? ' Matched: ' + p.keywords.map(function (k) { return '“' + k + '”'; }).join(', ') + '.' : ' No keyword matches.')
         : ' Capability match: ' + c.cap + '.';
-      return { id: c.agentId, name: nm, role: AGENT_ROLES[c.agentId] || '', pct: pct, racing: racing, why: head + capWhy + hist };
+      return { id: c.agentId, name: nm, role: AGENT_ROLES[c.agentId] || '', pct: score, racing: racing, why: head + capWhy + hist };
     });
   }
 

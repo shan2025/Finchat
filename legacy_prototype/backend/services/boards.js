@@ -167,6 +167,20 @@ async function listBoards(userId) {
   return r.rows;
 }
 
+/** Board and lane names for the task sharing picker. */
+async function listDestinations(userId) {
+  const { rows } = await query(`
+    SELECT b.board_id AS "boardId", b.kind, b.title,
+           COALESCE(json_agg(json_build_object('columnId', c.column_id, 'title', c.title)
+                    ORDER BY c.order_index, c.created_at) FILTER (WHERE c.column_id IS NOT NULL), '[]') AS columns
+      FROM boards b LEFT JOIN board_columns c ON c.board_id = b.board_id
+     WHERE b.user_id = $1 OR EXISTS (SELECT 1 FROM board_members m
+           WHERE m.board_id = b.board_id AND m.user_id = $1 AND m.role = 'editor')
+     GROUP BY b.board_id ORDER BY b.updated_at DESC, b.board_id
+  `, [userId]);
+  return rows;
+}
+
 /** The whole board. `userId` null skips the access check — only share routes, which resolved a token, pass null. */
 async function getBoard(boardId, userId) {
   const board = userId === null
@@ -1059,7 +1073,7 @@ async function boardForMap(userId, mapId) {
  * and a board converted here is paired with its new map. Both are copies —
  * editing one does not change the other.
  */
-async function toMindMap(userId, boardId) {
+async function toMindMap(userId, boardId, { fresh = false } = {}) {
   const { board, columns, cards: all } = await getBoard(boardId, userId);
   // A queue reads front to back: what is still waiting, in order, then what is done.
   const cards = board.kind === 'queue'
@@ -1069,7 +1083,7 @@ async function toMindMap(userId, boardId) {
   // pairing is left alone — otherwise one editor's click would repoint the
   // owner's "Mind map" button at a map the owner cannot open.
   const isOwner = board.access === 'owner';
-  if (board.source_map_id) {
+  if (!fresh && board.source_map_id) {
     const r = await query('SELECT map_id FROM mind_maps WHERE map_id = $1 AND user_id = $2', [board.source_map_id, userId]);
     if (r.rows.length) return { mapId: r.rows[0].map_id, existed: true };
   }
@@ -1099,7 +1113,7 @@ async function toMindMap(userId, boardId) {
           atts.map(a => (a.card_id && nodeForCard.get(a.card_id)) || null),
           atts.map(() => 'mmd_' + uuidv4()), boardId]);
     }
-    if (isOwner) await query('UPDATE boards SET source_map_id = $2 WHERE board_id = $1', [boardId, mapId]);
+    if (isOwner && (!fresh || !board.source_map_id)) await query('UPDATE boards SET source_map_id = $2 WHERE board_id = $1', [boardId, mapId]);
     await record(boardId, userId, 'to_mind_map', 'made a mind map from this board', { mapId });
   } catch (err) {
     // Half a map is worse than an error; the cascade takes nodes and docs with it.
@@ -1454,7 +1468,7 @@ function parseJsonLoose(text) {
 
 module.exports = {
   TAG_COLORS, COLUMN_COLORS, LIMITS, KINDS, BoardError,
-  listBoards, getBoard, requireBoard, createBoard, updateBoard, deleteBoard,
+  listBoards, listDestinations, getBoard, requireBoard, createBoard, updateBoard, deleteBoard,
   addColumn, updateColumn, deleteColumn, orderColumns,
   addCard, updateCard, setCardDone, deleteCard, reorderCards,
   requireCard, insertAttachment, attachUpload, getAttachment, deleteAttachment, attachmentsWithData,

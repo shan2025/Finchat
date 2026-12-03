@@ -56,12 +56,14 @@ async function lookupByMessages({ query, userId, messageIds }) {
   const ids = (messageIds || []).filter(Boolean).map(String);
   if (!ids.length) return new Map();
   const res = await query(
-    `SELECT execution_id, metrics->>'messageId' AS message_id, metrics->'feedback'->>'rating' AS rating
+    `SELECT execution_id, assigned_agent, metrics->>'messageId' AS message_id, metrics->'feedback'->>'rating' AS rating
        FROM executions
       WHERE user_id = $1 AND metrics->>'messageId' = ANY($2::text[])`,
     [userId, ids]);
   return new Map(res.rows.map(r => [r.message_id, {
     executionId: r.execution_id,
+    // Which agent wrote the answer, so a reopened chat names it correctly.
+    agentId: r.assigned_agent || null,
     rating: r.rating === '1' ? 1 : r.rating === '-1' ? -1 : null
   }]));
 }

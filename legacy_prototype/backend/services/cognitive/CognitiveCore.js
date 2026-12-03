@@ -12,7 +12,7 @@ const { resolveStepInput } = require('./planReferences');
 const { retrieveEnrichedContext, appendToScratchpad } = require('./MemoryService');
 const { reflect } = require('./ReflectionEngine');
 const { eventBus } = require('./EventBus');
-const { runWithStallClock, stalledMs } = require('./StallClock');
+const { runWithStallClock, stalledMs, recordStall } = require('./StallClock');
 const { createExecution, updateState, completeExecution, failExecution, checkBudget, incrementUsage, evaluateBudget } = require('./ExecutionManager');
 const { STATES, WAIT_REASONS } = require('./StateMachine');
 const brainStream = require('./BrainStream');
@@ -73,6 +73,18 @@ const BUDGET_EXHAUSTED_MESSAGE =
   'I hit my per-answer limit for this one before I could finish writing it. ' +
   'Ask me again and I\'ll pick up where I left off — or start your message with ' +
   '"think hard" to give me a bigger budget for a heavier question.';
+
+// Appended to the last affordable turn. Whatever the model writes on that turn
+// IS the answer, so it has to know that before it writes.
+const FINAL_TURN_NOTE_NATIVE =
+  'This is your final turn and tools are now off. Write your answer to the user now, ' +
+  'using what you already have. Write only the answer itself — do not describe your ' +
+  'reasoning, these instructions, or which tools you would have called.';
+const FINAL_TURN_NOTE_JSON =
+  'This is your final turn: no more tools or plans. Reply with a "respond" action whose ' +
+  '"response" is your finished answer to the user, using what you already have. Write only ' +
+  'the answer itself — do not describe your reasoning, these instructions, or which tools ' +
+  'you would have called.';
 
 /**
  * Walk the accumulated tool results and pull out the citable sources (title + url)
@@ -197,7 +209,12 @@ async function _runWithinStallClock({
   // Why Plato selected this agent (capability vs history blend). Stored in the
   // execution metadata so the Agent Map can explain the routing decision.
   routing = null,
-  budget = {} // optional overrides: { maxIterations, maxToolCalls, maxTokens, maxRuntimeSeconds }
+  budget = {}, // optional overrides: { maxIterations, maxToolCalls, maxTokens, maxRuntimeSeconds }
+  // Set only by resumeExecution (Sprint AD, Phase 3): continue an execution that
+  // parked, from the state its transcript recorded, instead of creating one.
+  // { execution, entries, hasPlanned, nextSeq, nextSynthetic, tokenDiscount,
+  //   parkedAt, parkedStep, pendingCall, note }
+  resume = null
 }) {
   // Load this agent's runtime tuning (risk + traits + optional per-agent model
   // and budget) once, BEFORE the execution row is created — the budget it may
@@ -275,7 +292,9 @@ async function _runWithinStallClock({
     maxRuntimeSeconds: pick(budget.maxRuntimeSeconds, agentBudget.maxRuntimeSeconds)
   };
 
-  const execution = await createExecution({
+  // A resumed run keeps its own row: same id, same ceilings, same counters, so
+  // its budget carries over without any arithmetic.
+  const execution = resume ? resume.execution : await createExecution({
     userId,
     conversationId,
     goal,
@@ -286,6 +305,10 @@ async function _runWithinStallClock({
     ...(override(effectiveBudget.maxRuntimeSeconds) ? { maxRuntimeSeconds: Number(effectiveBudget.maxRuntimeSeconds) } : {})
   });
   const execId = execution.execution_id;
+  // The hours a run sat waiting for a person are not working time. Charged to
+  // the stall ledger, they come off the runtime ceiling the way provider
+  // backoff does — otherwise every approval resumed straight into a breach.
+  if (resume && resume.parkedAt) recordStall(Math.max(0, Date.now() - Number(resume.parkedAt)));
   // Live telemetry clock — atMs on every pulse is measured from here so the
   // Agent Map can lay the route out on one timeline without parsing timestamps.
   const t0 = Date.now();
@@ -311,8 +334,13 @@ async function _runWithinStallClock({
 
   // The run's durable transcript (execution_messages, migration 066). The loop
   // still works from accumulatedToolResults; this saves each turn as it ends.
-  const transcript = createTranscript({ executionId: execId, repository: executionMessageRepository });
-  transcript.goal(goal);
+  const transcript = resume
+    ? createTranscript({
+        executionId: execId, repository: executionMessageRepository,
+        startSeq: resume.nextSeq, written: resume.entries.length, syntheticStart: resume.nextSynthetic
+      })
+    : createTranscript({ executionId: execId, repository: executionMessageRepository });
+  if (resume) { if (resume.note) transcript.note(resume.note); } else transcript.goal(goal);
   let lastTurnMeta = null;   // the finished turn's thought and cost, saved with its results
   let compactions = 0;
   // agentId (not just the display name) so tools that write agent-owned rows —
@@ -329,7 +357,7 @@ async function _runWithinStallClock({
       : null
   };
   let pendingApproval = null; // set when a requires_approval tool was attempted
-  let hasPlanned = false;     // one plan per execution (re-plan loop guard)
+  let hasPlanned = !!(resume && resume.hasPlanned); // one plan per execution (re-plan loop guard)
 
   // Native tool calling (Sprint AD, Phase 1) on every turn a tool-calling
   // provider can serve; any turn it cannot is re-run over the JSON protocol.
@@ -363,17 +391,23 @@ async function _runWithinStallClock({
   }
 
   try {
-    // 2. Transition created -> ready -> running
-    await updateState(execId, STATES.READY);
-    await updateState(execId, STATES.RUNNING);
+    // 2. Transition created -> ready -> running (a resumed run is already running)
+    if (!resume) {
+      await updateState(execId, STATES.READY);
+      await updateState(execId, STATES.RUNNING);
+    }
 
-    let stepNumber = 0;
+    // Step numbers keep rising across a resume: the approve route finds the
+    // pending tool in the waiting log with the highest step number.
+    let stepNumber = resume ? Math.max(Number(resume.parkedStep) || 0, Number(execution.iterations_used) || 0) : 0;
     let finalResponse = null;
     let completionReason = 'natural';
     let lastProvider = null; // which inference backend produced the final answer
     let lastModel = null;    // (groq = cloud primary, ollama = local qwen fallback)
     const logs = [];
-    const accumulatedToolResults = []; // Carry tool results across loop iterations
+    // Carry tool results across loop iterations — for a resumed run, the ones it
+    // had already gathered, rebuilt from its transcript.
+    const accumulatedToolResults = resume ? [...resume.entries] : [];
 
     // Write-reserve state. `forceSynthesis` is set when research stopped early
     // (mid-plan budget breach) and the run still owes the user a report;
@@ -391,7 +425,37 @@ async function _runWithinStallClock({
     // Cached prompt tokens the ceiling does not count in full, summed over the
     // run (tokenBudget.js). The row's tokens_used stays the raw total; every
     // budget check below subtracts this.
-    let tokenDiscount = 0;
+    let tokenDiscount = resume ? Math.max(0, Number(resume.tokenDiscount) || 0) : 0;
+
+    // The call the person just approved runs first, and its real result
+    // replaces the "requires approval" error in place: same call id, same turn,
+    // so the next prompt reads as if it had simply run.
+    if (resume && resume.pendingCall && approvedTools.includes(resume.pendingCall.tool)) {
+      const pc = resume.pendingCall;
+      const toolStart = new Date();
+      let output;
+      brainStream.toolStart({ executionId: execId, userId, tool: pc.tool, input: pc.input, why: 'Approved by the user', atMs: Date.now() - t0 });
+      try {
+        const out = await executeTool({
+          executionId: execId, agentId: execution.assigned_agent || 'system',
+          toolName: pc.tool, input: pc.input, allowWeb, approvedTools, context: toolContext
+        });
+        await incrementUsage(execId, { toolCalls: 1 });
+        output = out.output;
+      } catch (err) {
+        output = { error: err.message };
+      }
+      brainStream.toolEnd({ executionId: execId, userId, tool: pc.tool, input: pc.input, why: 'Approved by the user', error: output && output.error, atMs: Date.now() - t0, tokensUsed: liveTokens });
+      await logPhase(execId, 'using_tool', stepNumber, { tool: pc.tool, input: pc.input, output, approved: true, callId: pc.callId }, toolStart);
+      const entry = accumulatedToolResults.find(e => e.callId === pc.callId);
+      if (entry) {
+        entry.result = output;
+        transcript.replaced(entry);
+      } else {
+        // Not in the transcript (it was cut short): append it like any new result.
+        accumulatedToolResults.push({ tool: pc.tool, input: pc.input, result: output, callId: pc.callId, turn: `approved@${stepNumber}` });
+      }
+    }
 
     // Sprint X Stage 2 — explainability: which memories/graph nodes fed this answer
     const traceConcepts = new Map();
@@ -448,6 +512,16 @@ async function _runWithinStallClock({
       transcript.results(accumulatedToolResults, lastTurnMeta || {});
       lastTurnMeta = null;
     };
+
+    // What resumeExecution needs, on the row, when the run parks: the cached
+    // discount (so the resume gets the same headroom), when it parked (so the
+    // wait is not charged as runtime), its step number (so step numbers keep
+    // rising), and the call waiting for approval. Best-effort: without it a
+    // resume still works, just more conservatively.
+    const recordParking = ({ pendingCall }) => query(
+      `UPDATE executions SET metrics = COALESCE(metrics, '{}'::jsonb) || $1::jsonb WHERE execution_id = $2`,
+      [JSON.stringify({ tokenDiscount, parkedAt: Date.now(), parkedStep: stepNumber, pendingCall }), execId]
+    ).catch(() => {});
 
     for (let i = 0; i < iterationCeiling; i++) {
       recordTurn();
@@ -591,12 +665,18 @@ async function _runWithinStallClock({
         preferProvider: agentProvider,
         userId, agentId: agentName
       };
+      // The last affordable turn has to produce the answer itself. Told nothing,
+      // a model that still wanted a tool wrote its deliberation instead ("I'll
+      // save the resume first… Actually, I should…") and that went to the user.
+      const finalTurnNote = (protocol) => (lastTurn
+        ? [{ role: 'user', content: protocol === 'native' ? FINAL_TURN_NOTE_NATIVE : FINAL_TURN_NOTE_JSON }]
+        : []);
       let result = null;
       if (nativeOn) {
         try {
           result = await reasonNative({
             ...inferenceArgs,
-            messages: buildContext({ ...contextArgs, protocol: 'native' }),
+            messages: [...buildContext({ ...contextArgs, protocol: 'native' }), ...finalTurnNote('native')],
             tools: nativeTools,
             // The last affordable turn still declares the tools — a request
             // whose history holds tool_calls without them is rejected by some
@@ -609,7 +689,7 @@ async function _runWithinStallClock({
         }
       }
       if (!result) {
-        result = await reason({ ...inferenceArgs, messages: buildContext(contextArgs) });
+        result = await reason({ ...inferenceArgs, messages: [...buildContext(contextArgs), ...finalTurnNote('json')] });
         jsonTurns++;
       }
       lastProvider = result.provider || lastProvider;
@@ -703,6 +783,7 @@ async function _runWithinStallClock({
 
         recordTurn();
         await transcript.flush();
+        await recordParking({ pendingCall: null });
         return {
           executionId: execId,
           status: 'waiting',
@@ -994,15 +1075,17 @@ async function _runWithinStallClock({
     // POST /api/executions/:id/approve re-runs with the tool whitelisted.
     if (pendingApproval) {
       await updateState(execId, STATES.WAITING, { waitReason: WAIT_REASONS.HUMAN_APPROVAL });
-      // resumeExecution sizes the continuation from this row, so it needs the
-      // cached discount too, or a well-cached run is refused a resume it can
-      // afford. Best-effort: without it the resume is merely conservative.
-      if (tokenDiscount > 0) {
-        await query(
-          `UPDATE executions SET metrics = COALESCE(metrics, '{}'::jsonb) || $1::jsonb WHERE execution_id = $2`,
-          [JSON.stringify({ tokenDiscount }), execId]
-        ).catch(() => {});
-      }
+      // The parked run's transcript must be complete: it is what a resume reads.
+      // Saving first also stamps an id on the gated call, which the resume
+      // needs to put the call's real result back in its place.
+      recordTurn();
+      await transcript.flush();
+      const gated = [...accumulatedToolResults].reverse().find(e =>
+        e.tool === pendingApproval.tool && e.result && typeof e.result.error === 'string' &&
+        /requires human approval/.test(e.result.error));
+      await recordParking({
+        pendingCall: gated ? { callId: gated.callId, tool: gated.tool, input: gated.input } : null
+      });
       await logPhase(execId, 'waiting', stepNumber, {
         reason: 'human_approval',
         pendingTool: pendingApproval.tool,
@@ -1020,9 +1103,6 @@ async function _runWithinStallClock({
         console.warn(`⚠️ Could not create approval notification: ${notifErr.message}`);
       }
       const waitingResponse = `I've prepared an action that needs your approval before I proceed: tool "${pendingApproval.tool}". Approve or reject it from your notifications / the Operations page, and I'll continue.`;
-      // The parked run's transcript must be complete: it is what a resume reads.
-      recordTurn();
-      await transcript.flush();
       return {
         executionId: execId,
         response: waitingResponse,
@@ -1184,7 +1264,13 @@ async function resumeExecution(executionId, { userId = 'system', modifiedParamet
     throw new Error(`Execution ${executionId} cannot be resumed: its budget is exhausted (${exhausted.join(', ')})`);
   }
 
-  await updateState(executionId, STATES.RUNNING);
+  // The run's transcript (Phase 2), read before anything changes. Empty for a
+  // run that parked before transcripts were saved, or while migration 066 has
+  // not run — those keep the old path below.
+  const { executionMessageRepository: transcripts } = require('../../repositories/ExecutionMessageRepository');
+  const rows = await transcripts.listByExecution(executionId);
+
+  const running = await updateState(executionId, STATES.RUNNING);
   // Keyed by the conversation, because that is the key run() reads working
   // memory back under. Keyed by executionId the note was written and never seen.
   await appendToScratchpad(execution.conversation_id || executionId, `Resumed from wait state (${execution.wait_reason || 'human_approval'}): ${resumptionMessage}. Modified params: ${JSON.stringify(modifiedParameters)}`);
@@ -1196,8 +1282,37 @@ async function resumeExecution(executionId, { userId = 'system', modifiedParamet
     timestamp: new Date().toISOString()
   });
 
-  // Re-run cognitive loop with the resumption context (gated tools whitelisted)
-  // under what is left of the original execution's budget.
+  const conversationId = execution.conversation_id || executionId;
+
+  // Sprint AD, Phase 3: continue the SAME execution from where it stopped.
+  // Same row, so the budget carries without arithmetic and the run reads as
+  // one piece of work; the results it gathered come back from its transcript,
+  // and the approved call runs and takes its place. Nothing is redone.
+  if (rows.length > 0) {
+    const { stateFromTranscript } = require('./resumeState');
+    const state = stateFromTranscript(rows);
+    return run({
+      goal: execution.goal,
+      userId: execution.user_id || userId,
+      conversationId,
+      agentName: execution.assigned_agent || 'plato',
+      workload: String(conversationId).startsWith('mission_') ? 'mission' : 'chat',
+      approvedTools,
+      resume: {
+        execution: running || { ...execution, current_state: STATES.RUNNING },
+        ...state,
+        tokenDiscount: parkedDiscount,
+        parkedAt: metrics.parkedAt || null,
+        parkedStep: metrics.parkedStep || null,
+        pendingCall: metrics.pendingCall || null,
+        note: resumptionMessage
+      }
+    });
+  }
+
+  // No transcript: re-run the cognitive loop as a NEW execution with the
+  // resumption context (gated tools whitelisted) under what is left of the
+  // original execution's budget, then close the original.
   const result = await run({
     goal: `${execution.goal} (Resumed: ${resumptionMessage})`,
     userId: execution.user_id || userId,

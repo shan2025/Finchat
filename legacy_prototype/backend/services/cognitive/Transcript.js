@@ -14,10 +14,16 @@
 
 const { toolTrust } = require('./ToolRegistry');
 
-function createTranscript({ executionId, repository }) {
-  let seq = 0;
-  let written = 0;            // how many accumulated tool results are already saved
-  let synthetic = 0;          // ids for results that arrived without one (JSON turns, plan steps)
+/**
+ * @param {object} opts
+ * @param {number} [opts.startSeq] - a resumed run continues the saved numbering
+ * @param {number} [opts.written] - how many accumulated results are already saved
+ * @param {number} [opts.syntheticStart] - first free call_s<n> id
+ */
+function createTranscript({ executionId, repository, startSeq = 0, written: alreadyWritten = 0, syntheticStart = 0 }) {
+  let seq = startSeq;
+  let written = alreadyWritten; // how many accumulated tool results are already saved
+  let synthetic = syntheticStart; // ids for results that arrived without one (JSON turns, plan steps)
   let chain = Promise.resolve();
   const enqueue = (rows) => {
     if (!rows.length) return;
@@ -91,6 +97,28 @@ function createTranscript({ executionId, repository }) {
       const summary = newAccumulated[0];
       enqueue([row({ role: 'summary', content: JSON.stringify(summary.result), toolName: 'compaction', trust: toolTrust('compaction'), turn: summary.turn, toolCallId: summary.callId })]);
       written = newAccumulated.length;
+    },
+
+    /** A user-side note: what the person said when the run resumed. */
+    note(text) {
+      enqueue([row({ role: 'user', content: text })]);
+    },
+
+    /**
+     * A new answer for a call already in the transcript — the approved call's
+     * real result. The table is append-only, so it is a second tool row for the
+     * same id; resumeState keeps the later one.
+     */
+    replaced(entry) {
+      const r = entry.result;
+      enqueue([row({
+        role: 'tool',
+        content: typeof r === 'string' ? r : JSON.stringify(r),
+        toolCallId: entry.callId,
+        toolName: entry.tool,
+        trust: toolTrust(entry.tool),
+        turn: entry.turn
+      })]);
     },
 
     /** The final answer. */

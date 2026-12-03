@@ -26,7 +26,7 @@ async function getAgentInstance(agentId) {
  * @param {string} [options.targetAgentId] - Optional direct target agentId (if pre-routed)
  * @returns {Promise<{ executionId, response, execution, logs, delegatedTo, auditTraceHash }>}
  */
-async function route({ goal, userId = 'system', conversationId = null, conversationHistory = [], targetAgentId = null, allowWeb = true, studyMode = false, budget = {}, approvedTools = [], workload = 'chat' }) {
+async function route({ goal, userId = 'system', conversationId = null, conversationHistory = [], targetAgentId = null, stickyAgentId = null, allowWeb = true, studyMode = false, budget = {}, approvedTools = [], workload = 'chat' }) {
   // 1. Sentinel Middleware Pre-Check (Governance, Fraud & Budget enforcement)
   const preCheckResult = await SentinelAgent.preCheck(goal, { userId });
   if (!preCheckResult.allowed) {
@@ -62,6 +62,13 @@ async function route({ goal, userId = 'system', conversationId = null, conversat
       delegationScore = match.score;
       routingBreakdown = match.breakdown || null;
     }
+  }
+
+  // No specialist matched this message on its own, but one is already handling
+  // the conversation: a follow-up stays with them rather than going to Plato,
+  // who has none of the thread's tool results.
+  if (!selectedAgent && stickyAgentId) {
+    selectedAgent = await getAgentInstance(stickyAgentId);
   }
 
   // Fallback to Plato if no specialist matched
