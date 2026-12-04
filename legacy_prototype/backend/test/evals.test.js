@@ -79,6 +79,34 @@ test.describe('checks', () => {
     assert.equal((await evaluate({ checks: [{ type: 'nope' }] }, run())).pass, false);
   });
 
+  test('every task fails an answer that stops before it finishes', async () => {
+    const task = { goal: 'g', checks: [{ type: 'contains', text: ['light'] }] };
+    for (const cut of [
+      'Light is exact by definition.\n\n**Show the shape.**',
+      'Light is exact.\n\n## Why it matters',
+      'Light is exact. For illustration, round numbers:',
+      'Light is exact.\n\n*(This answer was cut off before it finished. Ask me to continue and I will pick up from here.)*',
+      'I gathered information but had trouble formatting the reply. Please try asking again. light'
+    ]) {
+      const out = await evaluate(task, run({ response: cut }));
+      assert.equal(out.pass, false, cut);
+      assert.equal(out.results.find(r => r.type === 'finished').pass, false);
+    }
+  });
+
+  test('a finished answer passes, including one that ends on a bold sentence or a link', async () => {
+    const task = { goal: 'g', checks: [{ type: 'contains', text: ['light'] }] };
+    for (const done of [
+      'Light is exact.\n\n**Bottom line: the metre is defined from light, not the other way round.**',
+      'Light is exact. Source: https://en.wikipedia.org/wiki/Speed_of_light',
+      'Light is exact.\n\n- one\n- two'
+    ]) {
+      assert.equal((await evaluate(task, run({ response: done }))).pass, true, done);
+    }
+    const open = { goal: 'g', allowUnfinished: true, checks: [{ type: 'contains', text: ['light'] }] };
+    assert.equal((await evaluate(open, run({ response: 'light:' }))).pass, true, 'a task can opt out');
+  });
+
   test('a run that threw fails even with no failing check', async () => {
     assert.equal((await evaluate({ checks: [] }, run({ error: 'boom' }))).pass, false);
   });

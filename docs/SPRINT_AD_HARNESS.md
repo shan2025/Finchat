@@ -129,8 +129,9 @@ backend/evals/
 - **Bug found by the baseline:** when the model's JSON fails to parse,
   `salvageResponse` in `ReasoningEngine` keeps only the text up to the first
   unescaped `"` inside the answer, and still counts the run as finished normally.
-  Users get answers that stop mid-sentence. Phase 1 removes this whole path; it
-  is worth a small fix before then.
+  Fixed in `253a564`. **Correction (2026-12-04):** this bug was real, but it was
+  not why Feynman's answer stopped at "**Show the shape.**". The real cause is
+  described under Phase 1, "Seen in these runs".
 - **Tests:** `test/evals.test.js` checks the checks, validates every task file
   against the real tool registry and agent configs, and drives the harness with a
   scripted model, confirming that no database is reached.
@@ -269,10 +270,29 @@ is otherwise at parity, but two things come first:
    not in this suite.
 
 **Seen in these runs, still open:**
-- **An answer cut off at "**Show the shape.**" came back once more** (JSON,
-  `feynman-sourced`, after the parser fix). It didn't reproduce in four
-  targeted runs. Eval reports now keep the model's last raw reply for every
-  failing task, so the next occurrence can be diagnosed.
+- **Answers cut off at "**Show the shape.**": cause found (2026-12-03).** In
+  JSON mode, DeepSeek's reply reaches the point where the Feynman persona draws
+  a diagram, then emits ~2,500 blank characters and never closes the string.
+  Salvage delivered the text before the blanks as a finished answer. It
+  happened in 4 of 5 runs of `feynman-exact-figure` on one day. A new check
+  across 973 saved answers found 11 such answers, all Feynman, all JSON; the
+  suite still scored 49/49 because nothing checked that an answer finished.
+  - Fix: `ReasoningEngine` treats a reply ending in 200+ blank characters as
+    unfinished and asks once for plain text (no JSON mode). If that fails, the
+    partial answer is delivered with a note that it was cut off, and the run
+    is not recorded as a natural finish.
+  - Every eval task now also fails an answer that ends on a section title, a
+    heading, a dangling colon, the cut-off note or the generic formatting
+    failure (`finished` check; a task can opt out with `allowUnfinished`).
+    It flagged no complete answer among the 973.
+  - **Not yet confirmed on DeepSeek:** its balance ran out (402) before the
+    fix could be run against it; the confirming runs were all answered by
+    Groq, which doesn't stall this way.
+- **A lone "thought" object before the real action lost the action**
+  (`atlas-alert`, 2026-12-03). The parser took the first object, found no
+  action, and rejected the reply; a tool call in the second object was
+  dropped. It now skips a leading thought-only object. `atlas-alert` then
+  passed 10/10 and the JSON suite 49/49.
 - **Native Rasha rewrote a fixture link** from `remotive.example.com` to
   `remotive.com`, a URL no tool returned. Once seen; worth watching, because
   a corrected-looking link is harder to spot than an invented one.

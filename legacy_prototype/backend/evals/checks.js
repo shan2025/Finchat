@@ -34,6 +34,25 @@ function extractNumbers(text) {
 }
 
 const attempted = (run) => (run.toolCalls || []).map(c => c.tool);
+
+/**
+ * Why an answer reads as unfinished, or null. A last line that is a markdown
+ * heading, or a short bold-only line (how the personas title their sections),
+ * or ends in a colon, opened something the answer never delivered.
+ */
+function unfinishedReason(response) {
+  const text = String(response || '');
+  if (/This answer was cut off before it finished/.test(text)) return 'carries the cut-off notice';
+  if (/had trouble formatting the reply/.test(text)) return 'is the generic formatting-failure line';
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  const last = lines[lines.length - 1] || '';
+  if (!last) return 'is empty';
+  if (/^#{1,6}\s/.test(last)) return `ends on a heading: "${last.slice(0, 60)}"`;
+  const bold = /^\*\*([^*]+)\*\*:?$/.exec(last);
+  if (bold && bold[1].trim().split(/\s+/).length <= 4) return `ends on a section title: "${last.slice(0, 60)}"`;
+  if (/:\s*$/.test(last) && !/https?:\/\/\S+:$/.test(last)) return `ends on a colon: "${last.slice(-60)}"`;
+  return null;
+}
 const lower = (s) => String(s || '').toLowerCase();
 
 const CHECKS = {
@@ -125,6 +144,18 @@ const CHECKS = {
     return { pass: run.tokens <= value, detail: `${run.tokens} tokens, limit ${value}` };
   },
 
+  /**
+   * The answer reaches an end rather than stopping at a section heading, a
+   * dangling colon, a cut-off notice or the generic "trouble formatting" line.
+   * Applied to every task (see evaluate): the suite scored 49/49 while one
+   * Feynman task stopped at "**Show the shape.**" in 4 of 5 runs, because no
+   * check looked at whether the answer finished.
+   */
+  finished(run) {
+    const why = unfinishedReason(run.response);
+    return { pass: !why, detail: why || '' };
+  },
+
   /** Tool attempts, refused ones included. */
   maxToolCalls(run, { value }) {
     const n = (run.toolCalls || []).length;
@@ -169,8 +200,14 @@ async function evaluate(task, run, { judge = null } = {}) {
     }
     results.push({ type: check.type, pass: out.pass, detail: out.pass ? '' : out.detail });
   }
+  // Every answer must finish, whatever the task checks. A task whose answer is
+  // legitimately open-ended can opt out with "allowUnfinished": true.
+  if (!task.allowUnfinished && !(task.checks || []).some(c => c.type === 'finished')) {
+    const out = CHECKS.finished(run);
+    results.push({ type: 'finished', pass: out.pass, detail: out.pass ? '' : out.detail });
+  }
   const failed = results.some(r => r.pass === false);
   return { pass: !run.error && !failed, results };
 }
 
-module.exports = { evaluate, CHECKS, extractUrls, extractNumbers, toolUrls };
+module.exports = { evaluate, CHECKS, extractUrls, extractNumbers, toolUrls, unfinishedReason };

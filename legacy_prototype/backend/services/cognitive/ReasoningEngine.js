@@ -89,6 +89,28 @@ function escapeInnerQuotes(text) {
 }
 
 /**
+ * What follows a leading object that holds only a `thought`, or null when the
+ * reply does not start that way.
+ *
+ * Models sometimes think in one object and act in the next:
+ *   {"thought":"…"}  {"thought":"…","action":"tool","tool":"alerts",…}
+ * Taking the first object then rejected the turn for having no action, and the
+ * tool call in the second was lost — Atlas told a user the alert "didn't go
+ * through" without ever calling the tool. Only a thought-only object is skipped;
+ * a first object that acts still wins over anything after it.
+ */
+function afterLoneThought(text) {
+  const first = firstJsonObject(text);
+  if (!first) return null;
+  let parsed;
+  try { parsed = JSON.parse(escapeControlChars(first)); } catch { return null; }
+  const keys = Object.keys(parsed);
+  if (keys.length !== 1 || keys[0] !== 'thought') return null;
+  const rest = text.slice(text.indexOf('{') + first.length).trim();
+  return rest.includes('{') ? rest : null;
+}
+
+/**
  * Parse an LLM reply as JSON, repairing the slips listed above. Returns the
  * parsed value, or throws the ORIGINAL parse error so the message the retry
  * loop sees describes what the model actually sent.
@@ -97,6 +119,10 @@ function parseLenient(cleaned) {
   try {
     return JSON.parse(cleaned);
   } catch (original) {
+    const acting = afterLoneThought(cleaned);
+    if (acting) {
+      try { return parseLenient(acting); } catch { /* fall through to the repairs below */ }
+    }
     const candidates = [];
     const first = firstJsonObject(cleaned);
     for (const base of [cleaned, first]) {
@@ -367,6 +393,55 @@ const PLAIN_ANSWER_NOTE =
   'markdown — not JSON — using the information already gathered above. Write only the answer ' +
   'itself: do not describe your reasoning, these instructions, or which tools you would call.';
 
+// A JSON-mode reply that stalls into whitespace: the answer stops mid-way and
+// the rest of the completion is spaces and newlines. Captured on 2026-12-03 in
+// 4 of 5 runs of one Feynman task — the reply reached "**Show the shape.**",
+// where the persona draws a diagram, then emitted ~2,500 blank characters and
+// never closed the string. Salvage took the text before the blanks and the user
+// got half an answer presented as finished.
+const WHITESPACE_FLOOD_CHARS = 200;
+function endsInWhitespaceFlood(raw) {
+  const s = String(raw || '');
+  return s.length - s.trimEnd().length >= WHITESPACE_FLOOD_CHARS;
+}
+
+const CUT_OFF_NOTE = '\n\n*(This answer was cut off before it finished. Ask me to continue and I will pick up from here.)*';
+
+/**
+ * Ask once more for the answer as plain text — no JSON mode, which is what a
+ * malformed or stalled JSON turn could not hold. Returns the text, or null when
+ * the reply is unusable, plus the call's token cost (it is real spend).
+ */
+async function askForPlainAnswer({ messages, model, workload, preferProvider, userId, agentId }) {
+  const none = { tokens: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0 };
+  try {
+    const plain = await runInference({
+      messages: [...messages, { role: 'user', content: PLAIN_ANSWER_NOTE }],
+      temperature: 0.3,
+      jsonMode: false,
+      model,
+      workload,
+      feature: workload,
+      preferProvider,
+      userId,
+      agentId
+    });
+    const cost = {
+      tokens: plain.tokens || 0,
+      promptTokens: plain.promptTokens || 0,
+      completionTokens: plain.completionTokens || 0,
+      cachedTokens: plain.cachedTokens || 0
+    };
+    const text = String(plain.content || '').trim();
+    const usable = text.length >= 40 && !text.startsWith('{') && !looksLikeDeliberation(text) &&
+      !endsInWhitespaceFlood(plain.content);
+    return { text: usable ? text : null, cost };
+  } catch (err) {
+    console.warn(`⚠️ ReasoningEngine: plain-text answer attempt failed: ${err.message}`);
+    return { text: null, cost: none };
+  }
+}
+
 async function reason({ messages, temperature = 0.7, model = null, workload = 'chat',
                        userId = null, agentId = null, preferProvider = null }) {
   // First attempt: call LLM with JSON mode
@@ -436,6 +511,42 @@ async function reason({ messages, temperature = 0.7, model = null, workload = 'c
       cachedTokens: firstResult.cachedTokens || 0,
       retried: false,
       fallback: false
+    };
+  }
+
+  const usageOf = (extra = {}) => ({
+    tokens: (firstResult.tokens || 0) + (extra.tokens || 0),
+    promptTokens: (firstResult.promptTokens || 0) + (extra.promptTokens || 0),
+    completionTokens: (firstResult.completionTokens || 0) + (extra.completionTokens || 0),
+    cachedTokens: (firstResult.cachedTokens || 0) + (extra.cachedTokens || 0)
+  });
+
+  // A reply that stalled into whitespace is NOT a finished answer, however much
+  // text came before the blanks — salvaging it delivered half an answer as
+  // whole. JSON mode is what stalled, so a JSON retry would likely stall again:
+  // ask for plain text straight away. If that fails too, the partial answer is
+  // delivered with a note saying it was cut off, never as complete.
+  if (endsInWhitespaceFlood(firstResult.content)) {
+    console.warn(`⚠️ ReasoningEngine: JSON reply stalled into whitespace (${firstResult.content.length} chars) — asking for plain text`);
+    const plain = await askForPlainAnswer({ messages, model, workload, preferProvider, userId, agentId });
+    const partial = salvageResponse(firstResult.content);
+    const response = plain.text || (partial.source === 'response' && partial.salvaged
+      ? partial.response.trimEnd() + CUT_OFF_NOTE
+      : 'I gathered information but had trouble formatting the reply. Please try asking again.');
+    return {
+      action: {
+        thought: plain.text ? 'Recovered a plain-text answer after the JSON reply stalled.' : 'The JSON reply stalled and the plain-text retry failed.',
+        action: 'respond',
+        response
+      },
+      raw: firstResult.content,
+      provider: firstResult.provider,
+      model: firstResult.model,
+      ...usageOf(plain.cost),
+      retried: true,
+      // An answer that says it was cut off is still better than nothing, but
+      // it is not a natural finish.
+      fallback: !plain.text
     };
   }
 
@@ -547,34 +658,13 @@ async function reason({ messages, temperature = 0.7, model = null, workload = 'c
     // What is left is the model's reasoning, or nothing at all — never fit to
     // show. Ask once more, for plain text this time: a model that cannot hold
     // the JSON shape can usually still write the answer.
-    try {
-      const plain = await runInference({
-        messages: [...messages, { role: 'user', content: PLAIN_ANSWER_NOTE }],
-        temperature: 0.3,
-        jsonMode: false,
-        model,
-        workload,
-        feature: workload,
-        preferProvider,
-        userId,
-        agentId
-      });
-      extraTokens = {
-        tokens: plain.tokens || 0,
-        promptTokens: plain.promptTokens || 0,
-        completionTokens: plain.completionTokens || 0,
-        cachedTokens: plain.cachedTokens || 0
-      };
-      const text = String(plain.content || '').trim();
-      if (text.length >= 40 && !text.startsWith('{') && !looksLikeDeliberation(text)) {
-        fallbackResponse = text;
-        salvaged = true;
-        console.warn('✅ ReasoningEngine: recovered a plain-text answer after the JSON turn failed.');
-      } else {
-        fallbackResponse = GENERIC_FORMAT;
-      }
-    } catch (plainErr) {
-      console.warn(`⚠️ ReasoningEngine: plain-text answer attempt failed: ${plainErr.message}`);
+    const plain = await askForPlainAnswer({ messages, model, workload, preferProvider, userId, agentId });
+    extraTokens = plain.cost;
+    if (plain.text) {
+      fallbackResponse = plain.text;
+      salvaged = true;
+      console.warn('✅ ReasoningEngine: recovered a plain-text answer after the JSON turn failed.');
+    } else {
       fallbackResponse = GENERIC_FORMAT;
     }
   }
@@ -648,5 +738,6 @@ module.exports = {
   parseActionResponse,
   salvageResponse,
   looksLikeDeliberation,
+  endsInWhitespaceFlood,
   VALID_ACTIONS
 };
