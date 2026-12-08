@@ -221,8 +221,19 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
   }
 
   // 2. Cache check
-  const cacheKey = `tool:${toolName}:${input}`;
-  const cached = await cacheGet(cacheKey);
+  // cacheTTLSeconds: 0 means NEVER cache. The registry marks every per-user or
+  // stateful tool that way (watchlist, gmail, portfolio, boards, mission...),
+  // but the old `meta.cacheTTLSeconds || 300` turned 0 into five minutes. The
+  // key carries no user id, so user B's `watchlist {"action":"list"}` was
+  // answered with user A's watchlist, and a repeated "add" replayed the first
+  // result without writing anything.
+  //
+  // The input is serialised explicitly: a parsed object interpolates as
+  // "[object Object]", which made every object input to a tool share one key.
+  const cacheable = meta.cacheTTLSeconds !== 0;
+  const inputKey = typeof input === 'string' ? input : JSON.stringify(input);
+  const cacheKey = `tool:${toolName}:${inputKey}`;
+  const cached = cacheable ? await cacheGet(cacheKey) : null;
   if (cached) {
     // Log as cached hit
     const callId = genId('tc');
@@ -259,7 +270,7 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
   await logToolResult(callId, output, error, false, durationMs);
 
   // 6. Cache successful results
-  if (!error && output) {
+  if (!error && output && cacheable) {
     await cacheSet(cacheKey, output, meta.cacheTTLSeconds || 300);
   }
 
