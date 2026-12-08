@@ -6,7 +6,8 @@
 // the loop under test.
 //
 // What is swapped out, through the require cache, before any of it loads:
-//   database        every query returns no rows; getPool() throws
+//   database        every query returns no rows, except tool_permissions,
+//                   granted from agents.json as migration 067 seeds it; getPool() throws
 //   redis           cache always misses; rate limits always pass
 //   executions      the real ExecutionManager on an in-memory repository
 //   memory          no memories, graph hops, recipes or preferences — an eval
@@ -161,8 +162,20 @@ function loadHarness({ agents, live = false, runInference = null } = {}) {
   // loop is loaded once and each task only swaps its fixtures.
   const state = { fixtures: [], toolCalls: [], inferenceCalls: [] };
 
+  // tool_permissions is answered from agents.json by the same rule migration
+  // 067 seeded the real table with (ToolRegistry.toolScope). Permissions fail
+  // closed since Sprint AD Phase 4, so "no rows" here would refuse every tool.
+  const { toolScope } = require(backendPath('services/cognitive/ToolRegistry.js'));
+  const agentTools = new Map((agents || []).map(a => [a.agentId, a.tools]));
   stub('database.js', {
-    async query() { return { rows: [], rowCount: 0 }; },
+    async query(sql, params = []) {
+      if (/FROM tool_permissions/i.test(sql)) {
+        const [agentId, toolName] = params;
+        const granted = agentTools.has(agentId) && toolScope(agentId, agentTools.get(agentId)).has(toolName);
+        return granted ? { rows: [{ allowed: 1 }], rowCount: 1 } : { rows: [], rowCount: 0 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
     getPool() { throw new Error('eval harness: there is no database'); },
     getDB() { throw new Error('eval harness: there is no database'); }
   });

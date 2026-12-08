@@ -910,6 +910,58 @@
    <div style="font-size:12.5px; color:var(--text-3);">Email failures are usually SMTP connection timeouts from the notifier host — see the environment note under Notifications.</div>`;
  }
 
+ // ── Agent actions ── which tool calls ask before they run (tool risk tiers).
+ // Only the user's own data (write_own) can be switched to "ask"; tiers that
+ // already ask are shown locked, because this setting can never remove a card.
+ const TOOL_TIER_TEXT = {
+   read: ['Looking things up', 'Searches, prices, papers, your own records read back.'],
+   write_own: ['Changing your FinChat data', 'Watchlist, boards, standing tasks, portfolio entries, resume.'],
+   external: ['Acting outside FinChat', 'Sending anything to another service. Always asks.'],
+   money: ['Moving money', 'None today. Always asks, with a daily limit.'],
+   host: ['Touching the server', 'Shell and file edits. Admin only, never in production.']
+ };
+ function agentActionsCard() {
+   const ta = state.toolApprovals;
+   if (!ta) return '';
+   const rows = ta.tiers.filter(t => t.tier !== 'read').map(t => {
+     const [label, desc] = TOOL_TIER_TEXT[t.tier] || [t.tier, ''];
+     const ask = t.decision === 'ask';
+     return `
+     <div class="set-row">
+       <div class="rc"><div class="rt">${label} ${t.locked ? '<span class="stag stag-neutral">always asks</span>' : ''}</div><div class="rd">${desc}</div></div>
+       <button class="tgl ${ask ? 'on' : ''} ${t.locked ? 'locked' : ''}" ${t.locked ? '' : `data-tooltier="${t.tier}"`} title="${ask ? 'Asks first' : 'Runs without asking'}"></button>
+     </div>`;
+   }).join('');
+   return `
+   <div class="set-card" style="margin-bottom:16px;">
+     <div style="padding:14px 16px 4px;"><h3 style="font-family:var(--serif); font-size:17px; margin:0 0 4px; color:var(--text);">Agent actions</h3>
+       <div style="font-size:12.5px; color:var(--text-3);">Switched on means an agent shows you an approval card first. Reading never asks.</div></div>
+     ${rows}
+   </div>`;
+ }
+ async function loadToolApprovals() {
+   try {
+     const r = await fetch(API + '/api/settings/tool-approvals', { headers: AUTH });
+     state.toolApprovals = r.ok ? await r.json() : null;
+   } catch (e) { state.toolApprovals = null; }
+   if (state.section === 'audit') renderSection();
+ }
+ async function toggleToolTier(tier) {
+   const ta = state.toolApprovals;
+   if (!ta) return;
+   const policy = { ...(ta.policy || {}) };
+   if (policy[tier] === 'ask') delete policy[tier]; else policy[tier] = 'ask';
+   try {
+     const r = await fetch(API + '/api/settings/tool-approvals', { method: 'PUT', headers: AUTH, body: JSON.stringify({ policy }) });
+     if (!r.ok) throw new Error('save failed');
+     state.toolApprovals = await r.json();
+     showToast(policy[tier] === 'ask' ? 'Agents will ask before changing your data' : 'Agents will change your data without asking');
+   } catch (e) {
+     showToast('Could not save — is the backend running?');
+   }
+   if (state.section === 'audit') renderSection();
+ }
+
  // ── Security & audit ──
  function secAudit() {
    const pc = (state.chain && state.chain.proofChain) || {};
@@ -919,6 +971,7 @@
    return `
    <div class="set-sec-head"><div class="kicker">Trust &amp; records</div><h2>Security &amp; audit</h2>
      <p>Every message you send is hashed into a tamper-evident proof chain. Verification is useful occasionally rather than daily, so it lives here instead of the main rail.</p></div>
+   ${agentActionsCard()}
    <div class="set-stats">
      <div class="set-stat"><div class="k">Chain height</div><div class="v">${height.toLocaleString()}</div><div class="u">blocks</div></div>
      <div class="set-stat"><div class="k">Integrity</div>
@@ -1617,6 +1670,7 @@
    const t = e.target;
    let el;
    if ((el = t.closest('[data-toggle]'))) return toggleChannel(el.dataset.toggle);
+   if ((el = t.closest('[data-tooltier]'))) return toggleToolTier(el.dataset.tooltier);
    if ((el = t.closest('[data-ev]'))) return toggleEvent(el.dataset.ev);
    if ((el = t.closest('[data-tglink]'))) return linkTelegram();
    if ((el = t.closest('[data-walink]'))) return linkWhatsApp();
@@ -1689,6 +1743,7 @@
  loadBrokers();
  loadChain();
  loadProviders();
+ loadToolApprovals();
 </script>
 </main>
 

@@ -483,6 +483,45 @@ router.delete('/providers/:provider', requireAuth, async (req, res) => {
   }
 });
 
+// ── GET/PUT /api/settings/tool-approvals ── tighten the tool risk tiers ──
+//
+// Which kinds of agent action ask first (Sprint AD, Phase 4). The tiers that
+// always ask (external, money, host) are reported as locked: this setting can
+// add approval cards, never remove one. See services/cognitive/toolPolicy.js.
+const toolPolicy = require('../services/cognitive/toolPolicy');
+
+function describeToolApprovals(policy) {
+  return {
+    tiers: toolPolicy.RISK_TIERS.map(tier => ({
+      tier,
+      defaultDecision: toolPolicy.DEFAULT_POLICY[tier],
+      decision: toolPolicy.decisionFor(tier, policy),
+      locked: toolPolicy.DEFAULT_POLICY[tier] === 'ask'
+    })),
+    policy
+  };
+}
+
+router.get('/tool-approvals', requireAuth, async (req, res) => {
+  try {
+    const r = await query('SELECT tool_risk_policy FROM users WHERE user_id = $1', [req.user.id]);
+    res.json(describeToolApprovals(toolPolicy.cleanPolicy(r.rows[0] && r.rows[0].tool_risk_policy)));
+  } catch (err) {
+    console.error('Get tool approval settings error:', err);
+    res.status(500).json({ error: 'Failed to load tool approval settings' });
+  }
+});
+
+router.put('/tool-approvals', requireAuth, async (req, res) => {
+  try {
+    const policy = await toolPolicy.saveUserPolicy(req.user.id, req.body && req.body.policy);
+    res.json(describeToolApprovals(policy));
+  } catch (err) {
+    console.error('Save tool approval settings error:', err);
+    res.status(500).json({ error: 'Failed to save tool approval settings' });
+  }
+});
+
 // ── POST /api/settings/referral ── redeem someone's code ──
 router.post('/referral', requireAuth, async (req, res) => {
   try {

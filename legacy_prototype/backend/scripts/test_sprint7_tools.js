@@ -1,5 +1,5 @@
 // Sprint 7 — new tools: fetch, crawl, news, watchlist, apply_draft, plus the
-// WEB-toggle gate and the requires_approval gate in ToolManager.
+// WEB-toggle gate and the risk-tier approval gate in ToolManager.
 // Structural assertions against live endpoints — never wall-clock (Supabase
 // latency flakes were already hit in Sprint 5). Run: node scripts/test_sprint7_tools.js
 
@@ -77,7 +77,7 @@ const ok = (c, m) => { if (c) { pass++; console.log('  [PASS] ' + m); } else { f
   ok(/cover letter/i.test(draft.draft), 'draft contains a cover-letter section');
   ok(/DRAFT ONLY/i.test(draft.disclaimer), 'carries the draft-only disclaimer');
 
-  // ── 6. ToolManager gates: WEB toggle + requires_approval ─────
+  // ── 6. ToolManager gates: WEB toggle + risk-tier approval ─────
   console.log('\n=== 6. ToolManager gates ===');
   const { executeTool, ApprovalRequiredError } = require(B + '/services/cognitive/ToolManager');
   const { TOOLS, listTools } = require(B + '/services/cognitive/ToolRegistry');
@@ -92,16 +92,19 @@ const ok = (c, m) => { if (c) { pass++; console.log('  [PASS] ' + m); } else { f
     'listTools({allowWeb:false}) hides all web tools');
   ok(hidden.includes('stocks') && hidden.includes('watchlist'), 'non-web tools stay advertised');
 
-  // approval gate: temporarily flag watchlist as requires_approval
-  TOOLS.watchlist.requires_approval = true;
+  // approval gate: temporarily make watchlist an "external" tool, which always
+  // asks. An agent id is required: permissions fail closed (Sprint AD Phase 4)
+  // and aurelius holds watchlist from migration 067.
+  const savedRisk = TOOLS.watchlist.risk;
+  TOOLS.watchlist.risk = 'external';
   let apprErr = null;
-  try { await executeTool({ executionId: null, agentId: null, toolName: 'watchlist', input: 'list', context: { userId: UID } }); }
+  try { await executeTool({ executionId: null, agentId: 'aurelius', toolName: 'watchlist', input: 'list', context: { userId: UID } }); }
   catch (e) { apprErr = e; }
   ok(apprErr instanceof ApprovalRequiredError, 'gated tool throws ApprovalRequiredError without approval');
   ok(apprErr && apprErr.toolName === 'watchlist', 'error carries the tool name for the approval card');
-  const approvedRun = await executeTool({ executionId: null, agentId: null, toolName: 'watchlist', input: 'list', approvedTools: ['watchlist'], context: { userId: UID } });
+  const approvedRun = await executeTool({ executionId: null, agentId: 'aurelius', toolName: 'watchlist', input: 'list', approvedTools: ['watchlist'], context: { userId: UID } });
   ok(approvedRun.output && Array.isArray(approvedRun.output.watchlist), 'same call succeeds once whitelisted via approvedTools');
-  delete TOOLS.watchlist.requires_approval;
+  TOOLS.watchlist.risk = savedRisk;
 
   // ── 7. Registry wiring ───────────────────────────────────────
   console.log('\n=== 7. Registry wiring ===');

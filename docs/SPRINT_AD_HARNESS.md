@@ -1,6 +1,6 @@
 # Sprint AD — Harness-grade agent runtime
 
-**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction). Phase 3 built (approved runs continue the same execution). Both need migration 066 on production. Phases 4–7 planned
+**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction). Phase 3 built (approved runs continue the same execution). Both need migration 066 on production. Phase 4 built (permissions fail closed, risk tiers); needs migrations 067 and 068 on production, applied together with the code. Phases 5–7 planned
 **Written:** 2026-11-27, against `d7876b8`
 
 ---
@@ -429,6 +429,57 @@ Not done:
 
   A user setting can tighten a tier (always ask for `write_own`). It can never
   loosen `money` or `host`.
+
+**Built 2026-12-08 (needs migrations 067 and 068 on production, deployed with
+the code: the code without 067 refuses every tool).**
+
+- **Grants written down.** Migration 067 inserts an `allowed = 1` row for every
+  tool each agent is already shown: its `agent_configs.tools` plus `search` and
+  `wikipedia`; every ordinary tool for plato and for agents with no list; and
+  `file_read`/`glob` for plato and hopper. Host rows (026, 049) are untouched.
+  Checked on a fresh local Postgres with all 68 migrations: for all nine agents
+  the seeded rows equal what `listTools` shows. Down and up again both work.
+- **Fails closed.** `checkPermission` refuses on no row, a denying row, a failed
+  lookup, or no agent id. The `'system'` agent id (a run with no assigned agent)
+  holds nothing.
+- **One rule for shown and granted.** `ToolRegistry.toolScope()` is the rule
+  067 seeded; `listTools` uses it. The planner now gets the agent's domain too
+  (it was shown every tool, and would have planned steps that are now refused).
+  The eval harness answers `tool_permissions` from `agents.json` by the same rule.
+- **Risk tiers.** Every tool declares `risk`; `requires_approval` is gone.
+  `services/cognitive/toolPolicy.js` decides per call. Today: 27 `read`, 7
+  `write_own`, 3 `host`. Nothing is `external` or `money` yet: gmail and drive
+  only read. A tool with no valid `risk` is treated as `external`.
+  `write_own` tools list `readActions` (`list`, `get`, ...), so "always ask"
+  doesn't ask before showing the watchlist.
+- **Money.** Always asks. One approval covers one call (it is removed from the
+  run's approved list). At most `MONEY_DAILY_LIMIT` (default 3) completed money
+  calls per user per rolling day, counted from `tool_calls`; over the limit, or
+  if the count fails, the call is refused before any card is shown.
+- **User setting.** Migration 068 adds `users.tool_risk_policy` (jsonb).
+  `GET/PUT /api/settings/tool-approvals`; Settings → Security & audit → Agent
+  actions has the switch. Only `"ask"` is ever read, so no stored value can
+  loosen a tier. Read once per run. If it can't be read, `write_own` asks.
+- **Tests.** `tool-risk-tiers.test.js` (tiers, policy, fail-closed lookups,
+  money), `tool-grants.test.js` (every registered tool is granted by some
+  migration; a later migration that changes `agent_configs.tools` must also
+  write `tool_permissions`; the seed rule equals `toolScope` for every agent in
+  `agents.json`).
+
+From now on:
+- **A new tool needs a grant migration,** or every agent is refused it.
+  `tool-grants.test.js` fails until one exists.
+- **Adding a tool to an agent's `agent_configs.tools` needs a matching
+  `tool_permissions` insert** in the same migration.
+
+Not done:
+- **Approval cards don't show the tier.** `ApprovalRequiredError` carries
+  `risk`, but the notification text and card are unchanged.
+- **A scheduled mission that hits an "ask" parks** until someone approves it,
+  as host tools always did. With `write_own` set to ask, a mission that edits a
+  board waits.
+- **No eval re-run.** This container has no provider keys. The offline unit
+  tests pass, and no eval task expects a tool its agent isn't granted.
 
 ### Phase 5 — Extension points
 

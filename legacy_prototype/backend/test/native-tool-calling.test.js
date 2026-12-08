@@ -23,8 +23,13 @@ function stub(rel, exports) {
 function forget(rel) { try { delete require.cache[require.resolve(rel)]; } catch { /* not loaded */ } }
 
 // Nothing in this file may reach a database — inference records metrics through it.
+// Every agent holds every tool here: permissions fail closed (Sprint AD Phase 4),
+// and these cases test argument checking, not grants.
 stub('../database', {
-  async query() { return { rows: [], rowCount: 0 }; },
+  async query(sql) {
+    if (/FROM tool_permissions/.test(sql)) return { rows: [{ allowed: 1 }], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  },
   getPool() { throw new Error('no pool in tests'); },
   getDB() { throw new Error('no db in tests'); }
 });

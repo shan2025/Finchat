@@ -356,7 +356,7 @@ async function _runWithinStallClock({
       ? conversationId.slice('mission_'.length)
       : null
   };
-  let pendingApproval = null; // set when a requires_approval tool was attempted
+  let pendingApproval = null; // set when a call whose risk tier asks for approval was attempted
   let hasPlanned = !!(resume && resume.hasPlanned); // one plan per execution (re-plan loop guard)
 
   // Native tool calling (Sprint AD, Phase 1) on every turn a tool-calling
@@ -843,7 +843,7 @@ async function _runWithinStallClock({
         // agentName is the persona key, which doubles as the permission agent_id.
       // Passing it scopes the planner's tool list to what this agent may
       // actually run, so it stops planning steps that can only fail.
-      const planResult = await generatePlan({ executionId: execId, goal, agentId: agentName, workload, userId });
+      const planResult = await generatePlan({ executionId: execId, goal, agentId: agentName, agentTools, workload, userId });
 
         await logPhase(execId, 'planning', stepNumber, {
           plan: planResult.plan,

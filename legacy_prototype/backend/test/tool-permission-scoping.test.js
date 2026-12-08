@@ -87,7 +87,7 @@ describe('permission is checked before approval is requested', () => {
 
   test('checkPermission is called before ApprovalRequiredError can be thrown', () => {
     const permissionAt = src.indexOf('await checkPermission(agentId, toolName)');
-    const approvalAt = src.indexOf('throw new ApprovalRequiredError(toolName, input)');
+    const approvalAt = src.indexOf('throw new ApprovalRequiredError(toolName, input');
 
     assert.ok(permissionAt !== -1, 'executeTool must still check permission');
     assert.ok(approvalAt !== -1, 'the human approval gate must still exist');
@@ -103,7 +103,7 @@ describe('permission is checked before approval is requested', () => {
     const body = src.slice(start);
     assert.ok(body.includes('await checkPermission(agentId, toolName)'),
       'the permission check must live inside executeTool');
-    assert.ok(body.includes('throw new ApprovalRequiredError(toolName, input)'),
+    assert.ok(body.includes('throw new ApprovalRequiredError(toolName, input'),
       'the approval gate must live inside executeTool');
   });
 

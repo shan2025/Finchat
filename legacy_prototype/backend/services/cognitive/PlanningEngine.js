@@ -11,8 +11,12 @@ const { listTools, getToolNames } = require('./ToolRegistry');
 // produced `bash "synthesis.sh"` / `bash "brief.sh"` for nova — steps naming
 // scripts that do not exist, for work that is reasoning rather than shell —
 // purely because bash was listed as available to an agent that may not run it.
-function buildPlanningPrompt(agentId = null) {
-  const toolLines = listTools({ agentId })
+//
+// And to the agent's domain (agentTools), as the reasoning prompt is. Since
+// Sprint AD Phase 4 a tool outside the domain has no tool_permissions row and is
+// refused, so a planner shown every tool plans steps that cannot run.
+function buildPlanningPrompt(agentId = null, agentTools = null) {
+  const toolLines = listTools({ agentId, agentTools })
     .map(t => `  - "${t.name}": ${t.description.split('.')[0]}.`)
     .join('\n');
 
@@ -46,9 +50,9 @@ ${toolLines}
  * @param {string} options.goal - The user's complex goal
  * @returns {Promise<{ plan: object, stored: boolean }>}
  */
-async function plan({ executionId, goal, agentId = null, workload = 'chat', userId = null }) {
+async function plan({ executionId, goal, agentId = null, agentTools = null, workload = 'chat', userId = null }) {
   const messages = [
-    { role: 'system', content: buildPlanningPrompt(agentId) },
+    { role: 'system', content: buildPlanningPrompt(agentId, agentTools) },
     { role: 'user', content: `Goal: "${goal}"` }
   ];
 

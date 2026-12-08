@@ -4,6 +4,7 @@
 const TOOLS = {
   search: {
     name: 'search',
+    risk: 'read',
     web: true, // open-web tool — gated by the chat composer's WEB toggle
     description: 'Search the web for current information. Use this when you need up-to-date facts, news, or data that you do not already know. If the result has "searchUnavailable": true, the search tool itself is broken — report that outage to the user and never claim the subject was not found or does not exist. If the result has "degraded": true, the results came from a limited Wikipedia-only fallback — say so when you answer.',
     inputSchema: {
@@ -25,6 +26,7 @@ const TOOLS = {
 
   stocks: {
     name: 'stocks',
+    risk: 'read',
     description: 'Look up stock price and market data for a ticker. Without "days" it returns the current price and daily change; with "days" (e.g. 30, 90, 365) it returns daily price history plus start/end price and % change for one ticker. Use for stock prices, performance, and comparisons.',
     inputSchema: {
       type: 'object',
@@ -55,6 +57,7 @@ const TOOLS = {
 
   paper: {
     name: 'paper',
+    risk: 'read',
     description: 'Search for scientific and technical research papers on arXiv. Use this when the user asks about academic research, scientific papers, studies, or frontier technology topics.',
     inputSchema: {
       type: 'object',
@@ -75,6 +78,8 @@ const TOOLS = {
 
   resume: {
     name: 'resume',
+    risk: 'write_own',
+    readActions: ['get'],
     description: 'Store, score, and tailor the user\'s resume. Actions: {"action":"save","content":"<full resume text>"} keeps it on file so scheduled tasks and later tailoring can read it without the user pasting again; {"action":"get"} reads the stored copy; {"action":"analyze","targetRole":"Product Manager"} scores fit and lists missing skills; {"action":"tailor","job":{"title":"…","company":"…","description":"…"}} rewrites the stored resume for ONE specific posting and reports exactly what it changed and which gaps it could not honestly close. If resumeText is omitted, the stored resume is used. Whenever the user shares their resume text, save it first. Tailoring never overwrites the stored master and never invents experience.',
     inputSchema: {
       type: 'object',
@@ -103,6 +108,8 @@ const TOOLS = {
 
   mission: {
     name: 'mission',
+    risk: 'write_own',
+    readActions: ['list'],
     description: 'Create and manage the user\'s STANDING TASKS — work you re-run on a schedule and deliver as a report. Use this WHENEVER the user asks for something recurring ("every day", "each morning", "weekly", "keep checking"): nothing else in the system remembers a promise made in chat. Actions: create (needs title, goal, cadence), list, update, pause, resume, delete, run_now — the last three take {"mission":"<title>"}. The "goal" is re-read by a future run with NOBODY watching, so write it standalone: the filters, which tools to use, and what the report must contain. Cadence: "daily"/"6h"/"1h"/"15m", a phrase like "every day at 7am", or a 5-field cron; clock times are read as IST unless "timezone" is given. New tasks start enabled and are assigned to YOU, so only create work you have the tools to do.',
     inputSchema: {
       type: 'object',
@@ -131,6 +138,8 @@ const TOOLS = {
 
   applications: {
     name: 'applications',
+    risk: 'write_own',
+    readActions: ['get', 'list', 'stats'],
     description: 'The user\'s job-application ledger — the system\'s only memory of which opportunities were found, drafted and applied to. {"action":"stats"} answers "how many have I applied to?"; "list" shows them; {"action":"log","jobs":[{"role":"…","company":"…","url":"…","source":"…","matchScore":78}]} records finds. ALWAYS log the postings you surface — duplicate URLs merge instead of counting twice, and a daily hunt reads this to avoid re-reporting yesterday\'s job. You may write status "drafted"/"shortlisted"/"skipped" only; "applied"/"interviewing"/"rejected"/"offer" describe what the HUMAN did, so set them only when the user says so, with "userConfirmed": true.',
     inputSchema: {
       type: 'object',
@@ -162,6 +171,7 @@ const TOOLS = {
 
   gmail: {
     name: 'gmail',
+    risk: 'read',
     description: 'Read the user\'s JOB mail — the alerts and recruiter messages already sitting in their inbox from LinkedIn, Naukri, Indeed, Internshala and company careers/ATS addresses. {"action":"match","days":2,"interests":"early-career PM / business analyst, India"} is the one-step way to act on them: it opens the recent alerts, scores every posting against the stored resume, drafts cover letters for the strong matches with real links, logs them in the applications ledger, and returns them ranked — use it instead of chaining list/read/apply_draft. {"action":"list","days":14,"keywords":"product manager"} returns matching messages (sender, subject, snippet); {"action":"read","messageId":"…"} opens ONE of them and returns its text plus the application links inside it; {"action":"status"} reports whether the user has connected their account. This searches ONLY job senders — it is not a search of their mailbox, the filter is fixed in code and you cannot widen it, so never tell the user you looked through their email. Read-only: you cannot reply, send, label or delete anything. If it reports connected:false, ask the user to connect Gmail on the Settings page; you cannot do that for them.',
     inputSchema: {
       type: 'object',
@@ -190,6 +200,7 @@ const TOOLS = {
 
   drive: {
     name: 'drive',
+    risk: 'read',
     description: 'Find the user\'s Google Drive files BY NAME and get their links. {"action":"find","names":["Duxbe POS spec","Q3 budget"]} resolves several names at once — best match per name plus alternatives; {"action":"search","query":"onboarding deck"} lists matching files, newest first (an empty query lists recently modified files); {"action":"status"} says whether Drive is connected. Returns titles, links, file types and modified dates. It sees names and links ONLY — it cannot open, read or summarise what is inside a file, so never claim to have read one. Never invent a link: if a name has no match, say so and offer the alternatives. If it reports connected:false, ask the user to connect Google Drive in Settings → Connected accounts; you cannot do that for them.',
     inputSchema: {
       type: 'object',
@@ -214,6 +225,8 @@ const TOOLS = {
 
   boards: {
     name: 'boards',
+    risk: 'write_own',
+    readActions: ['list', 'get'],
     description: 'Read and fill the user\'s Kanban boards. Boards, columns and cards are named by title or id. {"action":"list"}; {"action":"get","board":"Duxbe"} shows columns and cards with their tags, dates and attachments; {"action":"create_board","title":"Duxbe launch","columns":["Restaurant","POS","Services"]}; {"action":"add_card","board":"Duxbe","column":"POS","title":"Inventory","summary":"…","tags":["Core","Operations"],"priority":"high","startDate":"2026-10-01","endDate":"2026-10-31","driveNames":["Duxbe POS spec"]}; {"action":"update_card","board":"Duxbe","card":"Inventory","column":"Done"} moves or edits a card; {"action":"attach","board":"Duxbe","card":"Inventory","links":["https://…"],"driveNames":["Q3 pricing sheet"]} puts links on a card. driveNames are looked up in the user\'s Google Drive by name — only real matches are attached, and names with no match come back in notFoundInDrive: tell the user, never invent a link. Priority is high | medium | low; dates are YYYY-MM-DD.',
     inputSchema: {
       type: 'object',
@@ -248,6 +261,8 @@ const TOOLS = {
 
   portfolio: {
     name: 'portfolio',
+    risk: 'write_own',
+    readActions: ['value', 'list', 'history'],
     description: 'The user\'s ACTUAL holdings, priced live and totalled in INR (₹) — "watchlist" is only what they follow. Positions come from their connected brokerage accounts (Binance, Zerodha) and from anything recorded by hand; each carries "heldAt" saying which. {"action":"value"} is the full review: refreshes what it can, then returns per-position value and weight, allocation, unrealized P/L, a "sources" list with each account\'s freshness, and "flags". READ THE FLAGS AND REPORT THEM — Zerodha only refreshes when the user logs in, so its numbers are often from the last sync, and presenting stale figures as current is the one failure that matters here. {"action":"sync"} forces a refresh and says which accounts need the user to log in again. {"action":"history","days":30} answers "am I growing" from recorded daily snapshots (change since last, 7/30-day, peak, drawdown, movers) — read its "currency" field rather than assuming. Call "value" before "history"; never estimate past performance from memory. {"action":"add","symbol":"BTC","quantity":0.5,"avgCost":42000} records what the user tells you — never guess a quantity, ask. Also "list" and "remove" (manual entries only). If empty with nothing connected, say so and mention Settings; never review a hypothetical portfolio as theirs. Reads and records only — it NEVER places an order, and the stored Binance key is verified incapable of trading.',
     inputSchema: {
       type: 'object',
@@ -284,6 +299,7 @@ const TOOLS = {
 
   analytics: {
     name: 'analytics',
+    risk: 'read',
     description: 'Professional risk and performance analytics from historical daily prices. {"action":"portfolio"} — the user\'s whole book: per-asset volatility/Sharpe/drawdown, covariance-based portfolio volatility, correlations, concentration (HHI, effective number of positions), and RISK CONTRIBUTION — how much of total risk each holding supplies, which often differs sharply from its share of value. {"action":"asset","symbol":"ETH"} — one asset: return, annualised volatility, Sharpe, Sortino, Calmar, max and current drawdown, 1-day VaR/expected shortfall, SMA 20/50/200, RSI(14), MACD, Bollinger %B, plus plain readings of each. {"action":"compare","symbols":["BTC","ETH","SOL"],"rankBy":"sortino"} — ranks assets by risk-adjusted return over a PAST window. {"action":"horizon","symbol":"ETH"} — what holding for 7/30/90/180/365 days has historically returned (share profitable, median, worst). Optional "days", "kind" ("crypto"|"stock"), "riskFreeRate" (annual, default 0). EVERYTHING HERE DESCRIBES THE PAST: a high Sharpe or a strong horizon history is not a forecast, a ranking can reverse in a different window, and none of it tells the user what to buy or how long to hold. Report it as evidence and say so.',
     inputSchema: {
       type: 'object',
@@ -314,6 +330,8 @@ const TOOLS = {
 
   alerts: {
     name: 'alerts',
+    risk: 'write_own',
+    readActions: ['list', 'history', 'check'],
     description: 'Risk alerts on the user\'s holdings, checked every 15 minutes and delivered to every channel they enabled (Telegram included). Material holdings (≥5% of the portfolio) get default protection automatically: 15% drawdown from the 30-day high, 10% fall in 24h, a 1% stablecoin depeg, and a 15% portfolio drawdown. {"action":"list"} shows what is watched and recent alerts. {"action":"create","type":"price_below","symbol":"ETH","threshold":2000} adds one — types: drawdown_from_peak (%, windowDays), sharp_drop (% in 24h), price_below / price_above (price in the asset\'s OWN quote currency: USD for crypto, INR for NSE/BSE), trend_break (below the windowDays average, default 200), volatility_spike (multiple of normal, default 2), depeg (%, stablecoins), portfolio_drawdown (%). {"action":"update","ruleId":"…","threshold":20} or "enabled":false; {"action":"remove","ruleId":"…"} (a default is switched off, not deleted); {"action":"check"} evaluates everything now without notifying — use it for "is anything wrong right now?"; {"action":"history"} lists past alerts. Alerts catch a move within minutes of crossing a line — they cannot see one coming, and they never tell the user to sell. Say both when setting one up.',
     inputSchema: {
       type: 'object',
@@ -344,6 +362,7 @@ const TOOLS = {
 
   jobs: {
     name: 'jobs',
+    risk: 'read',
     description: 'Search REAL job listings for a role (analyst, data science, ML, AI, product manager, business analyst, etc.), optionally filtered by company and region — always pass the region, it selects the right boards. Every result carries "kind": "posting" is ONE opening (cite it, shortlist it, draft for it); "listing_page" is a board\'s search page such as "Business Analyst Jobs in Hyderabad — 2227 Vacancies" — offer those as "browse here", never as a specific job. Cite each result\'s URL and board label, and report the "sources" field honestly if a source was skipped or unconfigured.',
     inputSchema: {
       type: 'object',
@@ -366,6 +385,7 @@ const TOOLS = {
 
   commodities: {
     name: 'commodities',
+    risk: 'read',
     description: 'Look up current prices for commodities like gold, silver, oil, natural gas, copper, coffee. Use this when the user asks about anything that is NOT a stock or crypto — precious metals, energy, agricultural commodities.',
     inputSchema: {
       type: 'object',
@@ -386,6 +406,7 @@ const TOOLS = {
 
   forex: {
     name: 'forex',
+    risk: 'read',
     description: 'Look up the current foreign-exchange rate between two currencies (e.g. USD→INR, EUR→USD, GBP→JPY). Use this WHENEVER the user asks about a currency, exchange rate, or "dollar price in rupees" style question — do NOT just tell them to visit a website. Input: {"from":"USD","to":"INR"} or a phrase like "USD to INR".',
     inputSchema: {
       type: 'object',
@@ -412,6 +433,7 @@ const TOOLS = {
 
   fetch: {
     name: 'fetch',
+    risk: 'read',
     web: true,
     description: 'Fetch a specific URL and extract its readable text content, title, and links. Use this AFTER search/jobs/news gave you a URL and you need the actual page content. Automatically falls back to the Jina Reader renderer when a page is blocked, times out, or is a JavaScript shell, so it can read pages a plain fetch cannot. Input: {"url": "https://..."}',
     inputSchema: {
@@ -435,6 +457,7 @@ const TOOLS = {
 
   crawl: {
     name: 'crawl',
+    risk: 'read',
     web: true,
     description: 'Crawl a website starting from a URL: fetches the page plus same-site linked pages (depth ≤ 2, max 10 pages, robots.txt respected). Use for research digests when one page is not enough. Input: {"url":"https://...","depth":1}',
     inputSchema: {
@@ -458,6 +481,7 @@ const TOOLS = {
 
   news: {
     name: 'news',
+    risk: 'read',
     web: true,
     description: 'Get recent (last 48h) headlines AND the catalysts moving markets, from trusted RSS feeds (CoinDesk, Cointelegraph, CNBC, Reuters/Bloomberg, plus SEC, the Federal Reserve, and Al Jazeera for regulation/macro/geopolitics). Each headline is tagged with the catalyst it signals — regulation, macro, geopolitics, institutional (whales/ETFs), celebrity, adoption, earnings, security — and the result includes a catalystBreakdown count. Use this to answer WHY a price is moving and whether the setup looks bullish or bearish.',
     inputSchema: {
@@ -481,6 +505,8 @@ const TOOLS = {
 
   watchlist: {
     name: 'watchlist',
+    risk: 'write_own',
+    readActions: ['list'],
     description: 'Read or modify the user\'s market watchlist (crypto/stock/commodity symbols they track). Input: {"action":"list"} or {"action":"add","symbol":"BTC"} or {"action":"remove","symbol":"BTC"}. Use "list" before market briefs.',
     inputSchema: {
       type: 'object',
@@ -502,6 +528,7 @@ const TOOLS = {
 
   notifications: {
     name: 'notifications',
+    risk: 'read',
     description: 'Read the signed-in user\'s own notification feed (alerts, mission results, system messages). Use this whenever the user asks about their notifications — e.g. "where are my notifications", "do I have anything new", "any unread alerts". Input: {"action":"list"} for recent items or {"action":"unread"} for just the unread count. Read-only — it cannot mark items read or delete them.',
     inputSchema: {
       type: 'object',
@@ -524,6 +551,7 @@ const TOOLS = {
 
   system_status: {
     name: 'system_status',
+    risk: 'read',
     description: 'Check whether the FinChat agents are ACTUALLY working, from live system state — not from what you remember about them. Returns, per agent: whether it is configured and addressable, whether it can deliver a reply at all, its recent runs and how many completed naturally, when it last answered this user in chat, and its standing tasks. Each agent carries a status of healthy | degraded | untested | broken with the specific problems behind it. Use this WHENEVER the user asks whether an agent or the system is working, why an agent did not answer, what the roster can do right now, or reports something as broken — the roster in your prompt describes what the agents are FOR, and says nothing about whether they are running. Input: {} for the whole roster, or {"agent":"atlas"} for one.',
     inputSchema: {
       type: 'object',
@@ -545,6 +573,7 @@ const TOOLS = {
 
   neural_map: {
     name: 'neural_map',
+    risk: 'read',
     description: 'Read the signed-in user\'s own neural maps — the concept maps and network diagrams they build on the Neural Map page. Use this to understand how the user thinks or organises a topic, or when they say things like "read my map", "what\'s on my <name> map", or "use my maps to understand me". Input: {"action":"list"} to see all their maps, or {"action":"read","map":"<map name or id>"} to read one map\'s nodes, connections and notes. Read-only — it cannot create or change maps.',
     inputSchema: {
       type: 'object',
@@ -568,6 +597,7 @@ const TOOLS = {
 
   apply_draft: {
     name: 'apply_draft',
+    risk: 'read',
     description: 'Draft a tailored job application package (cover letter + fit analysis + checklist) for a specific job posting. DRAFT ONLY — never submits anything. Input: {"job":{"title":"...","company":"...","url":"...","description":"..."},"resumeText":"optional"}',
     inputSchema: {
       type: 'object',
@@ -589,6 +619,7 @@ const TOOLS = {
 
   wikipedia: {
     name: 'wikipedia',
+    risk: 'read',
     web: true,
     description: 'Look up authoritative, citation-backed encyclopedic facts on Wikipedia (people, companies, technologies, events, definitions). Because it is sourced, use this as your GROUND TRUTH to verify claims found on Reddit/Quora before reporting them. Input: {"query":"..."}',
     inputSchema: {
@@ -606,6 +637,7 @@ const TOOLS = {
 
   reddit: {
     name: 'reddit',
+    risk: 'read',
     web: true,
     description: 'Search Reddit for real community discussion, sentiment, and first-hand experiences on any topic. Results are UNVERIFIED opinion — you MUST cross-check any factual claim with the wikipedia, news, or search tool before reporting it. If the result has "searchUnavailable": true, the lookup itself is broken — report that, and never say there is no discussion on the topic. Input: {"query":"...","subreddit":"optional"}',
     inputSchema: {
@@ -626,6 +658,7 @@ const TOOLS = {
 
   quora: {
     name: 'quora',
+    risk: 'read',
     web: true,
     description: 'Find relevant Quora question threads and perspectives on a topic. Answers are anonymous opinion of varying quality — UNVERIFIED. Use for angles/viewpoints only and cross-check every fact with wikipedia/news/search. Use the fetch tool on a result URL to read a full thread. If the result has "searchUnavailable": true, the lookup itself is broken — report that, and never say nothing has been asked about the topic. Input: {"query":"..."}',
     inputSchema: {
@@ -643,6 +676,7 @@ const TOOLS = {
 
   youtube: {
     name: 'youtube',
+    risk: 'read',
     web: true,
     description: 'Search YouTube for videos, or read a specific video\'s metadata (title, channel, views, publish date, description) and its transcript. Great for earnings calls, analyst breakdowns, and company presentations. Give {"query":"..."} to search, or {"url":"https://youtu.be/..."} / {"videoId":"..."} for one video with its transcript. Transcript may be null if the video has no captions. If the result has "searchUnavailable": true, the lookup is misconfigured or over quota — report that and never say the topic does not exist.',
     inputSchema: {
@@ -663,6 +697,7 @@ const TOOLS = {
 
   agent_reach: {
     name: 'agent_reach',
+    risk: 'read',
     web: true,
     description: 'Reach authed/social platforms our other tools cannot — logged-in Reddit, Twitter/X, LinkedIn, Instagram, Facebook — via a self-hosted Agent-Reach worker. Results are UNVERIFIED social/UGC opinion: cross-check any factual claim with wikipedia/news/search before reporting it. If the result has "searchUnavailable": true, the worker/backend is offline (setup gap or the user\'s machine is off) — report that outage and never say the topic has no discussion. Input: {"platform":"twitter","query":"..."}',
     inputSchema: {
@@ -683,6 +718,7 @@ const TOOLS = {
 
   crypto: {
     name: 'crypto',
+    risk: 'read',
     description: 'Look up a cryptocurrency price. Without "days" it returns the current price, 24h change, and market cap. With "days" (e.g. 7, 30, 365) it returns daily price history plus the start/end price and % change over that window — use this for comparisons and "how has X performed" questions. Falls back to Binance/Coinbase if CoinGecko is rate-limited.',
     inputSchema: {
       type: 'object',
@@ -709,6 +745,7 @@ const TOOLS = {
 
   signal: {
     name: 'signal',
+    risk: 'read',
     web: true,
     description: 'Compute a deterministic BULLISH/BEARISH/NEUTRAL signal for a cryptocurrency OR a stock by fusing price momentum, trend vs its 30-day average, (crypto) cross-venue agreement, and news-catalyst sentiment. Returns the signal, a confidence (low/medium/high), a score from -100 to +100, and the per-factor contributions plus catalysts behind it — the explainable "why". Use this when the user asks whether to buy/sell/hold, "is X bullish or bearish", or wants a read on where an asset is heading.',
     inputSchema: {
@@ -735,6 +772,7 @@ const TOOLS = {
 
   session: {
     name: 'session',
+    risk: 'read',
     web: true,
     description: 'Produce the user\'s "Market Intelligence Session": a ranked, sourced report over their whole watchlist (defaults to BTC/ETH/SOL if empty). For each crypto it runs the signal engine (bullish/bearish/neutral + score), ranks assets most-bullish to most-bearish, rolls up the catalysts driving the market, and returns a finished markdown report plus structured data. Use this when the user asks for a market brief/session, "what should I be watching", a portfolio-wide read, or "run my session". Optionally pass {"symbols":["BTC","ETH"]} to override the watchlist. Deliver the returned markdown as it is.',
     inputSchema: {
@@ -758,6 +796,7 @@ const TOOLS = {
 
   diagnostics: {
     name: 'diagnostics',
+    risk: 'read',
     description: 'Read the system\'s own failure record: runs clustered by error, budget breaches, failing tools, failing standing tasks, and provider latency. Read-only — it diagnoses, it does not repair. Input: {"scope":"failures"|"providers"|"tools"|"execution","days":7,"agent":"nova","execution_id":"exec_..."}. Start with "failures", then drill into one execution_id.',
     inputSchema: {
       type: 'object',
@@ -777,11 +816,11 @@ const TOOLS = {
 
   bash: {
     name: 'bash',
+    risk: 'host',
     // NOT sandboxed — the previous wording claimed a Docker container that does not
     // exist (P0-1). This text goes into the system prompt and onto the human approval
     // card, so it must not imply containment that isn't there.
     description: 'Execute a shell command directly on the backend HOST with the server\'s own privileges. There is no sandbox, no command allowlist and no filesystem confinement. Restricted to the admin agent and gated on human approval. Input: {"command":"..."}',
-    requires_approval: true,
     inputSchema: {
       type: 'object',
       properties: {
@@ -796,6 +835,7 @@ const TOOLS = {
 
   file_read: {
     name: 'file_read',
+    risk: 'read',
     description: 'Read file contents from the local filesystem with line pagination. Use this to inspect code or data files. Input: {"file_path":"..."}',
     inputSchema: {
       type: 'object',
@@ -812,8 +852,8 @@ const TOOLS = {
 
   file_write: {
     name: 'file_write',
+    risk: 'host',
     description: 'Write or overwrite a file entirely on the filesystem. Input: {"file_path":"...", "content":"..."}',
-    requires_approval: true,
     inputSchema: {
       type: 'object',
       properties: {
@@ -828,8 +868,8 @@ const TOOLS = {
 
   file_edit: {
     name: 'file_edit',
+    risk: 'host',
     description: 'Make targeted search-and-replace edits to existing files. Input: {"file_path":"...", "old_string":"...", "new_string":"..."}',
-    requires_approval: true,
     inputSchema: {
       type: 'object',
       properties: {
@@ -846,6 +886,7 @@ const TOOLS = {
 
   glob: {
     name: 'glob',
+    risk: 'read',
     description: 'Find files matching a glob pattern in a directory (default cwd). Use to explore the workspace. Input: {"pattern":"**/*.js"}',
     inputSchema: {
       type: 'object',
@@ -1039,6 +1080,29 @@ const ALWAYS_AVAILABLE_TOOLS = new Set(['search', 'wikipedia']);
  * the full set and loses nothing.
  */
 function listTools({ allowWeb = true, agentId = null, agentTools = null } = {}) {
+  const scope = toolScope(agentId, agentTools);
+  return Object.values(TOOLS)
+    .filter(t => allowWeb || !t.web)
+    .filter(t => scope.has(t.name))
+    .map(t => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: t.inputSchema,
+      web: !!t.web
+    }));
+}
+
+/**
+ * The tools one agent may be offered: its configured domain plus the
+ * always-available pair, and the system tools systemToolsFor grants it.
+ *
+ * This is the rule migration 067 wrote into `tool_permissions` (Sprint AD,
+ * Phase 4), kept here as a function so that what an agent is SHOWN (listTools,
+ * the planner, native tool definitions) and what the eval harness grants it
+ * come from one place. ToolManager does not call it: at run time the rows are
+ * the authority, and a missing row is a denial.
+ */
+function toolScope(agentId = null, agentTools = null) {
   const isAdmin = agentId === ADMIN_AGENT_ID;
   // The orchestrator is exempt: it is the fallback for every goal no specialist
   // matched, so it must be able to reach anything. Its own row lists only
@@ -1054,16 +1118,9 @@ function listTools({ allowWeb = true, agentId = null, agentTools = null } = {}) 
   // own tools like every other specialist.
   const systemTools = systemToolsFor(agentId);
 
-  return Object.values(TOOLS)
-    .filter(t => allowWeb || !t.web)
-    .filter(t => !ADVANCED_SYSTEM_TOOLS.has(t.name) || systemTools.has(t.name))
-    .filter(t => !scoped || scoped.has(t.name))
-    .map(t => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: t.inputSchema,
-      web: !!t.web
-    }));
+  return new Set(Object.keys(TOOLS)
+    .filter(name => !ADVANCED_SYSTEM_TOOLS.has(name) || systemTools.has(name))
+    .filter(name => !scoped || scoped.has(name)));
 }
 
 /**
@@ -1074,7 +1131,7 @@ function getToolNames() {
 }
 
 module.exports = {
-  TOOLS, getToolMeta, listTools, getToolNames, toolTrust, TOOL_TRUST,
+  TOOLS, getToolMeta, listTools, toolScope, getToolNames, toolTrust, TOOL_TRUST,
   ADVANCED_SYSTEM_TOOLS, HOST_ACCESS_TOOLS, ADMIN_AGENT_ID, ALWAYS_AVAILABLE_TOOLS,
   systemToolsFor, DIAGNOSTIC_AGENT_ID, DIAGNOSTIC_READ_TOOLS, HOPPER_HOST_TOOLS,
   HOST_TOOLS_ENABLED

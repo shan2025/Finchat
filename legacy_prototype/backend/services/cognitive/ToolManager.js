@@ -6,6 +6,7 @@ const {
   systemToolsFor
 } = require('./ToolRegistry');
 const { checkInput } = require('./schemaCheck');
+const toolPolicy = require('./toolPolicy');
 
 // Tool implementation map — maps tool names to their execute() functions
 const TOOL_IMPLEMENTATIONS = {
@@ -49,17 +50,18 @@ const TOOL_IMPLEMENTATIONS = {
 };
 
 /**
- * Thrown when a tool marked `requires_approval` in its registry manifest is
- * invoked without prior human approval. The Cognitive Core catches this,
- * parks the execution in WAITING (human_approval) and notifies the user;
+ * Thrown when a call's risk tier asks for approval (toolPolicy.js) and the run
+ * holds none for that tool. The Cognitive Core catches this, parks the
+ * execution in WAITING (human_approval) and notifies the user;
  * POST /api/executions/:id/approve resumes with the tool whitelisted.
  */
 class ApprovalRequiredError extends Error {
-  constructor(toolName, input) {
+  constructor(toolName, input, risk = null) {
     super(`Tool "${toolName}" requires human approval before it can run.`);
     this.name = 'ApprovalRequiredError';
     this.toolName = toolName;
     this.toolInput = input;
+    this.risk = risk;
   }
 }
 
@@ -70,22 +72,22 @@ function genId(prefix = 'tc') {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
 }
 
-// Defined in ToolRegistry so prompt building can hide these tools from agents
-// that may not use them, without importing ToolManager (which would be
-// circular). The permissive Sprint 1 defaults below still apply to every other
-// tool. See the notes on listTools().
-
 /**
  * Check if an agent has permission to use a given tool.
- * For Sprint 1: if no explicit permission row exists, allow by default (permissive mode).
- * Host-access tools invert that default — see HOST_ACCESS_TOOLS.
+ *
+ * Fails CLOSED (Sprint AD, Phase 4). An agent may use a tool only with an
+ * `allowed = 1` row in tool_permissions; no row, a denying row, or a failed
+ * lookup is a refusal. Until Phase 4 a missing row meant "allowed" for every
+ * tool but the three host tools, and a database error waved everything
+ * through — "fail open for Sprint 1". Migration 067 wrote down the grants that
+ * default had been standing in for, from each agent's agent_configs.tools.
+ *
+ * A NEW tool is therefore refused to every agent until a migration grants it.
+ * test/tool-grants.test.js fails when a registered tool has no grant anywhere.
  */
 async function checkPermission(agentId, toolName) {
-  const hostAccess = HOST_ACCESS_TOOLS.has(toolName);
-
-  // Host access is never ambient: a call with no agent identity carries no grant
-  // to check, so it is denied rather than waved through as a system-level call.
-  if (!agentId) return !hostAccess;
+  // A call with no agent identity carries no grant to check.
+  if (!agentId) return false;
 
   // Advanced system tools are granted per agent — the admin holds all of them,
   // the diagnostician holds the read-only pair (and the writing ones only where
@@ -102,17 +104,12 @@ async function checkPermission(agentId, toolName) {
       'SELECT allowed FROM tool_permissions WHERE agent_id = $1 AND tool_name = $2',
       [agentId, toolName]
     );
-    // No row: still allowed by default in Sprint 1, except for host-access tools,
-    // which require a grant to exist — so a newly added agent starts with none.
-    if (res.rows.length === 0) return !hostAccess;
-    return res.rows[0].allowed === 1;
+    if (res.rows.length === 0) return false;
+    return Number(res.rows[0].allowed) === 1;
   } catch (err) {
-    if (hostAccess) {
-      // Fail CLOSED. A database outage must not hand out shell access.
-      console.error(`🔒 ToolManager: permission lookup failed for "${toolName}" (${agentId}) — denying: ${err.message}`);
-      return false;
-    }
-    return true; // Fail open for Sprint 1
+    // A database outage must not hand out tools, least of all shell access.
+    console.error(`🔒 ToolManager: permission lookup failed for "${toolName}" (${agentId}) — denying: ${err.message}`);
+    return false;
   }
 }
 
@@ -196,10 +193,27 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
     throw new Error(`Agent "${agentId}" does not have permission to use tool "${toolName}"`);
   }
 
-  // Human-in-the-loop gate: irreversible tools park the execution for approval
-  if (meta.requires_approval && !approvedTools.includes(toolName)) {
-    throw new ApprovalRequiredError(toolName, input);
+  // Human-in-the-loop gate, by risk tier (toolPolicy.js). external, money and
+  // host calls always ask; the user's own setting can make lower tiers ask too.
+  const userPolicy = await toolPolicy.loadUserPolicy(context.userId, context);
+  const { tier, decision } = toolPolicy.decide(meta, input, userPolicy);
+
+  // Money: no more than the daily allowance however many are approved. Checked
+  // before asking, so nobody is shown a card for a call that cannot run.
+  if (tier === 'money') {
+    const moneyTools = Object.keys(TOOL_IMPLEMENTATIONS).filter(n => (getToolMeta(n) || {}).risk === 'money');
+    const left = await toolPolicy.moneyAllowanceLeft(context.userId, moneyTools.length ? moneyTools : [toolName]);
+    if (left <= 0) {
+      throw new Error(`Tool "${toolName}" moves money and today's limit of ${toolPolicy.MONEY_DAILY_LIMIT} such actions is used up. Tell the user; do not retry today.`);
+    }
   }
+
+  if (decision === 'ask' && !approvedTools.includes(toolName)) {
+    throw new ApprovalRequiredError(toolName, input, tier);
+  }
+
+  // A money approval covers this one call; the next one asks again.
+  if (tier === 'money') toolPolicy.consumeApproval(approvedTools, toolName);
 
   // Structured arguments (native tool calls) are checked against the tool's
   // inputSchema. A failure comes back as the tool's result, so the model can
