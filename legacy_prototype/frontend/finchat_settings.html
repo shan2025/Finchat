@@ -106,6 +106,10 @@
 
  .chan-input { width: 100%; max-width: 340px; margin-top: 10px; padding: 8px 14px; border-radius: 999px;
    font-size: 13px; background: var(--bg); border: 1px solid var(--border); outline: none; color: var(--text); }
+ .set-input { width: 100%; box-sizing: border-box; padding: 9px 14px; border-radius: 12px; font-size: 13px; font-family: inherit;
+   background: var(--bg); border: 1px solid var(--border); outline: none; color: var(--text); }
+ .set-input:focus { border-color: var(--border-2); }
+ .set-input[readonly] { color: var(--text-3); }
 
  /* segmented control */
  .set-seg { display: inline-flex; overflow: hidden; border: 1px solid var(--border-2); border-radius: 999px; background: var(--bg); flex: none; }
@@ -376,7 +380,7 @@
  // ─────────────────────────────────────────────────────────────────────────
  const NAV = [
    { label: 'Preferences', items: [['notifications', 'Notifications'], ['appearance', 'Appearance']] },
-   { label: 'Connections', items: [['ai', 'Bring Your Own AI'], ['connections', 'Connected accounts'], ['log', 'Delivery log']] },
+   { label: 'Connections', items: [['ai', 'Bring Your Own AI'], ['connections', 'Connected accounts'], ['mcp', 'MCP servers'], ['log', 'Delivery log']] },
    { label: 'Trust & records', items: [['audit', 'Security & audit'], ['chain', 'Blockchain anchoring']] },
    { label: 'Account', items: [['account', 'Account & profile']] }
  ];
@@ -406,7 +410,7 @@
    const panel = $('setPanel');
    const r = ({
      notifications: secNotifications, appearance: secAppearance, connections: secConnections,
-     ai: secAI, log: secLog, audit: secAudit, chain: secChain, account: secAccount
+     ai: secAI, mcp: secMcp, log: secLog, audit: secAudit, chain: secChain, account: secAccount
    })[state.section];
    panel.innerHTML = r ? r() : '';
    if (r && r.after) r.after();
@@ -960,6 +964,182 @@
      showToast('Could not save — is the backend running?');
    }
    if (state.section === 'audit') renderSection();
+ }
+
+ // ── MCP servers ── remote tool servers (Sprint AD, Phase 5). A user's own
+ // servers work only in their own runs; the operator's (admins) are shared.
+ // Tokens are write-only: the API never returns them, so the field is blank
+ // and leaving it blank keeps the stored one.
+ const MCP_AGENTS = [['nova', 'Nova'], ['aurelius', 'Aurelius'], ['atlas', 'Atlas'], ['rasha', 'Rasha'], ['feynman', 'Feynman'], ['hopper', 'Hopper'], ['plato', 'Plato']];
+ const MCP_RISK_TEXT = {
+   read: ['Runs without asking', 'stag-on'], write_own: ['Changes FinChat data', 'stag-warn'],
+   external: ['Asks every time', 'stag-warn'], money: ['Moves money · asks', 'stag-danger']
+ };
+ function mcpIsAdmin() { return (SESSION_USER && SESSION_USER.role) === 'admin'; }
+ function mcpServerCard(sv, scope) {
+   const id = scope === 'user' ? sv.label : sv.id;
+   const [riskLabel, riskTag] = MCP_RISK_TEXT[sv.risk] || [sv.risk, 'stag-neutral'];
+   const agents = (sv.agents || []).includes('*') ? 'every agent' : ((sv.agents || []).map(a => (MCP_AGENTS.find(x => x[0] === a) || [a, a])[1]).join(', ') || 'no agent yet');
+   const tools = sv.tools || [];
+   const liveCount = tools.filter(t => t.live).length;
+   return `
+   <div class="set-row" style="align-items:flex-start;">
+     <div class="rc">
+       <div class="rt">${esc(id)}
+         ${sv.enabled === false ? '<span class="stag stag-neutral">off</span>' : (sv.lastError ? '<span class="stag stag-danger">unreachable</span>' : `<span class="stag stag-on">${liveCount} tool${liveCount === 1 ? '' : 's'}</span>`)}
+         <span class="stag ${riskTag}">${esc(riskLabel)}</span>
+         ${scope === 'op' && sv.trust && sv.trust !== 'web' ? `<span class="stag stag-neutral">trust: ${esc(sv.trust)}</span>` : ''}
+       </div>
+       <div class="rd" style="font-family:var(--mono); word-break:break-all;">${esc(sv.url)}</div>
+       <div class="rd">Used by ${esc(agents)}${sv.hasAuth ? ' · token stored' : ''}${sv.refreshedAt ? ' · checked ' + fmtTime(sv.refreshedAt) : ''}</div>
+       ${sv.lastError ? `<div class="rd" style="color:var(--danger);">↳ ${esc(sv.lastError)}</div>` : ''}
+       ${tools.length ? `<details style="margin-top:6px;"><summary class="rd" style="cursor:pointer;">Tools</summary><div class="rd" style="font-family:var(--mono); line-height:1.7;">${tools.map(t => esc(t.toolName) + (t.live ? '' : ' (not offered)')).join('<br>')}</div></details>` : ''}
+     </div>
+     <div style="display:flex; gap:6px; flex-shrink:0;">
+       <button class="sb sb-secondary" data-mcp-edit="${scope}:${esc(id)}">Edit</button>
+       <button class="sb sb-secondary" data-mcp-refresh="${scope}:${esc(id)}">Refresh</button>
+       <button class="sb sb-danger" data-mcp-del="${scope}:${esc(id)}">Remove</button>
+     </div>
+   </div>`;
+ }
+ function mcpForm(scope) {
+   const f = state.mcpForm && state.mcpForm.scope === scope ? state.mcpForm : null;
+   const v = (f && f.values) || {};
+   const editing = !!(f && f.editing);
+   const agents = new Set(v.agents || []);
+   const pfx = 'mcp_' + scope + '_';
+   const riskOptions = scope === 'user'
+     ? [['external', 'Ask me before every call'], ['read', 'It only looks things up — run without asking']]
+     : [['external', 'External — ask every time'], ['read', 'Read — run without asking'], ['write_own', 'Changes the user\'s FinChat data'], ['money', 'Moves money — always asks, daily limit']];
+   return `
+   <div class="set-row" style="flex-direction:column; align-items:stretch; gap:10px;">
+     <div class="rt">${editing ? 'Edit ' + esc(v.id || '') : 'Add a server'}</div>
+     <div class="set-grid2">
+       <input class="set-input" id="${pfx}id" placeholder="Short name, e.g. notion" value="${esc(v.id || '')}" ${editing ? 'readonly' : ''} autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
+       <input class="set-input" id="${pfx}url" placeholder="https://… (Streamable HTTP endpoint)" value="${esc(v.url || '')}" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
+       <input class="set-input" id="${pfx}token" type="password" placeholder="${v.hasAuth ? 'Token stored — leave blank to keep it' : 'Access token (optional)'}" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
+       <input class="set-input" id="${pfx}header" placeholder="Header (default Authorization: Bearer)" value="${esc(v.authHeader && v.authHeader !== 'Authorization' ? v.authHeader : '')}" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
+     </div>
+     <div class="rd">Which agents may use it</div>
+     <div style="display:flex; flex-wrap:wrap; gap:10px 16px;">
+       ${scope === 'op' ? `<label class="rd" style="display:flex; gap:6px; align-items:center; color:var(--text);"><input type="checkbox" data-mcp-agent="${scope}" value="*" ${agents.has('*') ? 'checked' : ''}> Every agent</label>` : ''}
+       ${MCP_AGENTS.map(([aid, name]) => `<label class="rd" style="display:flex; gap:6px; align-items:center; color:var(--text);"><input type="checkbox" data-mcp-agent="${scope}" value="${aid}" ${agents.has(aid) ? 'checked' : ''}> ${name}</label>`).join('')}
+     </div>
+     <div class="set-grid2">
+       <select class="set-input" id="${pfx}risk">${riskOptions.map(([k, label]) => `<option value="${k}" ${(v.risk || 'external') === k ? 'selected' : ''}>${label}</option>`).join('')}</select>
+       ${scope === 'op' ? `<select class="set-input" id="${pfx}trust">${[['web', 'Results are web text (default)'], ['provider', 'Results are provider data'], ['account', 'Results are the user\'s own records']].map(([k, label]) => `<option value="${k}" ${(v.trust || 'web') === k ? 'selected' : ''}>${label}</option>`).join('')}</select>` : '<span></span>'}
+     </div>
+     ${scope === 'op' ? `<div class="set-grid2">
+       <input class="set-input" id="${pfx}allow" placeholder="Only these tools (comma-separated, optional)" value="${esc((v.toolAllowlist || []).join(', '))}" autocomplete="off">
+       <input class="set-input" id="${pfx}rate" type="number" min="1" max="600" placeholder="Calls per minute (30)" value="${esc(v.rateLimitPerMinute || '')}">
+     </div>` : ''}
+     <label class="rd" style="display:flex; gap:6px; align-items:center; color:var(--text);"><input type="checkbox" id="${pfx}enabled" ${v.enabled === false ? '' : 'checked'}> Enabled</label>
+     <div style="display:flex; gap:8px; justify-content:flex-end;">
+       ${editing ? `<button class="sb sb-secondary" data-mcp-cancel="${scope}">Cancel</button>` : ''}
+       <button class="sb sb-primary" data-mcp-save="${scope}">${editing ? 'Save' : 'Add and check'}</button>
+     </div>
+   </div>`;
+ }
+ function secMcp() {
+   const u = state.mcpUser, op = state.mcpOp;
+   const userCard = !u ? skelCard() : (!u.enabled
+     ? `<div class="set-card" style="padding:18px 20px;"><div class="rt">Your servers <span class="stag stag-neutral">off</span></div><div class="rd" style="margin-top:6px;">Your administrator has not turned on personal MCP servers${mcpIsAdmin() ? ' — set <span style="font-family:var(--mono);">MCP_USER_SERVERS_ENABLED=true</span> on the backend' : ''}.</div></div>`
+     : `<div class="set-card" style="margin-bottom:16px;">
+         <div style="padding:14px 16px 4px;"><h3 style="font-family:var(--serif); font-size:17px; margin:0 0 4px; color:var(--text);">Your servers</h3>
+           <div style="font-size:12.5px; color:var(--text-3);">Only your own runs can use these, and only the agents you tick. What they return is treated as web text. Up to ${u.max}.</div></div>
+         ${(u.servers || []).map(sv => mcpServerCard(sv, 'user')).join('') || '<div class="set-row"><div class="rd">None yet.</div></div>'}
+         ${(u.servers || []).length < u.max || (state.mcpForm && state.mcpForm.scope === 'user' && state.mcpForm.editing) ? mcpForm('user') : ''}
+       </div>`);
+   const opCard = !mcpIsAdmin() ? '' : (!op ? skelCard() : `
+     <div class="set-card" style="margin-bottom:16px;">
+       <div style="padding:14px 16px 4px;"><h3 style="font-family:var(--serif); font-size:17px; margin:0 0 4px; color:var(--text);">Shared servers <span class="stag stag-warn">admin</span></h3>
+         <div style="font-size:12.5px; color:var(--text-3);">Available to every user's runs, for the agents you tick. External calls ask each user for approval.</div></div>
+       ${(op.servers || []).map(sv => mcpServerCard(sv, 'op')).join('') || '<div class="set-row"><div class="rd">None yet.</div></div>'}
+       ${mcpForm('op')}
+     </div>`);
+   return `
+   <div class="set-sec-head"><div class="kicker">Connections</div><h2>MCP servers</h2>
+     <p>Add remote tool servers that speak the Model Context Protocol over Streamable HTTP. Their tools appear to the agents you choose, go through the same permission and approval checks as FinChat's own tools, and production accepts only public https addresses.</p></div>
+   ${userCard}
+   ${opCard}`;
+ }
+ secMcp.after = function () { if (!state.mcpLoaded) { state.mcpLoaded = true; loadMcp(); } };
+ function mcpBase(scope) { return API + (scope === 'op' ? '/api/admin/mcp/servers' : '/api/mcp/servers'); }
+ async function loadMcp() {
+   try { const r = await fetch(mcpBase('user'), { headers: AUTH }); state.mcpUser = r.ok ? await r.json() : { enabled: false, servers: [], max: 0 }; }
+   catch (e) { state.mcpUser = { enabled: false, servers: [], max: 0 }; }
+   if (mcpIsAdmin()) {
+     try { const r = await fetch(mcpBase('op'), { headers: AUTH }); state.mcpOp = r.ok ? await r.json() : { servers: [] }; }
+     catch (e) { state.mcpOp = { servers: [] }; }
+   }
+   if (state.section === 'mcp') renderSection();
+ }
+ function mcpApply(scope, data) { if (scope === 'op') state.mcpOp = data; else state.mcpUser = data; }
+ function mcpFind(scope, id) {
+   const list = ((scope === 'op' ? state.mcpOp : state.mcpUser) || {}).servers || [];
+   return list.find(sv => (scope === 'op' ? sv.id : sv.label) === id);
+ }
+ function mcpEdit(ref) {
+   const [scope, id] = ref.split(':');
+   const sv = mcpFind(scope, id);
+   if (!sv) return;
+   state.mcpForm = { scope, editing: true, values: { ...sv, id } };
+   renderSection();
+ }
+ async function mcpSave(scope) {
+   const pfx = 'mcp_' + scope + '_';
+   const val = (k) => { const el = $(pfx + k); return el ? el.value.trim() : ''; };
+   const id = val('id').toLowerCase();
+   if (!id) return showToast('Give the server a short name');
+   const body = {
+     url: val('url'), risk: val('risk') || 'external',
+     agents: [...document.querySelectorAll(`[data-mcp-agent="${scope}"]:checked`)].map(x => x.value),
+     enabled: !!($(pfx + 'enabled') && $(pfx + 'enabled').checked)
+   };
+   if (val('header')) body.authHeader = val('header');
+   if (val('token')) body.authToken = val('token');
+   if (scope === 'op') {
+     body.trust = val('trust') || 'web';
+     const allow = val('allow');
+     if (allow) body.toolAllowlist = allow.split(',').map(x => x.trim()).filter(Boolean);
+     if (val('rate')) body.rateLimitPerMinute = Number(val('rate'));
+   }
+   showToast('Saving and listing its tools…');
+   try {
+     const r = await fetch(mcpBase(scope) + '/' + encodeURIComponent(id), { method: 'PUT', headers: AUTH, body: JSON.stringify(body) });
+     const data = await r.json().catch(() => ({}));
+     if (!r.ok) throw new Error(data.error || 'save failed');
+     mcpApply(scope, data);
+     state.mcpForm = null;
+     const sv = mcpFind(scope, id);
+     showToast(sv && sv.lastError ? 'Saved, but the server did not answer: ' + sv.lastError : 'Saved');
+   } catch (e) { showToast(e.message || 'Could not save'); }
+   renderSection();
+ }
+ async function mcpRefresh(ref) {
+   const [scope, id] = ref.split(':');
+   try {
+     const r = await fetch(mcpBase(scope) + '/' + encodeURIComponent(id) + '/refresh', { method: 'POST', headers: AUTH });
+     const data = await r.json().catch(() => ({}));
+     if (!r.ok) throw new Error(data.error || 'refresh failed');
+     mcpApply(scope, data);
+     const sv = mcpFind(scope, id);
+     showToast(sv && sv.lastError ? 'Still unreachable: ' + sv.lastError : 'Tools refreshed');
+   } catch (e) { showToast(e.message || 'Could not refresh'); }
+   renderSection();
+ }
+ async function mcpDelete(ref) {
+   const [scope, id] = ref.split(':');
+   if (!confirm(`Remove the MCP server "${id}"? Agents lose its tools at once.`)) return;
+   try {
+     const r = await fetch(mcpBase(scope) + '/' + encodeURIComponent(id), { method: 'DELETE', headers: AUTH });
+     const data = await r.json().catch(() => ({}));
+     if (!r.ok) throw new Error(data.error || 'delete failed');
+     mcpApply(scope, data);
+     if (state.mcpForm && state.mcpForm.values && state.mcpForm.values.id === id) state.mcpForm = null;
+     showToast('Removed');
+   } catch (e) { showToast(e.message || 'Could not remove'); }
+   renderSection();
  }
 
  // ── Security & audit ──
@@ -1671,6 +1851,11 @@
    let el;
    if ((el = t.closest('[data-toggle]'))) return toggleChannel(el.dataset.toggle);
    if ((el = t.closest('[data-tooltier]'))) return toggleToolTier(el.dataset.tooltier);
+   if ((el = t.closest('[data-mcp-save]'))) return mcpSave(el.dataset.mcpSave);
+   if ((el = t.closest('[data-mcp-edit]'))) return mcpEdit(el.dataset.mcpEdit);
+   if ((el = t.closest('[data-mcp-refresh]'))) return mcpRefresh(el.dataset.mcpRefresh);
+   if ((el = t.closest('[data-mcp-del]'))) return mcpDelete(el.dataset.mcpDel);
+   if ((el = t.closest('[data-mcp-cancel]'))) { state.mcpForm = null; return renderSection(); }
    if ((el = t.closest('[data-ev]'))) return toggleEvent(el.dataset.ev);
    if ((el = t.closest('[data-tglink]'))) return linkTelegram();
    if ((el = t.closest('[data-walink]'))) return linkWhatsApp();
