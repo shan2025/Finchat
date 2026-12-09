@@ -62,8 +62,7 @@ async function execute(input, context = {}) {
     return { error: `"${target}" cannot take a delegated task. Pick a specialist such as nova, rasha, atlas, aurelius or feynman.` };
   }
 
-  const { getAgentConfig } = require('../services/agents/AgentRegistry');
-  const cfg = await getAgentConfig(target);
+  const cfg = await require('../services/cognitive/runtime/ports').store().agents.get(target);
   if (!cfg) return { error: `There is no agent "${target}".` };
 
   const { getExecution, incrementUsage } = require('../services/cognitive/ExecutionManager');

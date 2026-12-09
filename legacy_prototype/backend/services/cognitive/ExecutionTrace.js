@@ -10,7 +10,8 @@
 //
 // The Agent Map UI does the geometry (isometric layout); this only supplies
 // the ordered route, the fuel/verification/fog facts, and the controller log.
-const { query } = require('../../database');
+// Required at call time: BrainStream loads this file on the run path.
+const query = (sql, params) => require('../../database').query(sql, params);
 const microCache = require('../microCache');
 
 // Which knowledge "district" each tool belongs to, and its tone

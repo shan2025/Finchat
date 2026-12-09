@@ -1,7 +1,8 @@
 // services/cognitive/ReflectionEngine.js — Async best-effort learning after execution completes (Decision #6)
-const { runInference } = require('../inference');
+// Inference comes through the runtime port (runtime/ports.js), looked up per call.
+const ports = require('./runtime/ports');
+const runInference = (args) => ports.inference().run(args);
 const { query } = require('../../database');
-const { eventBus } = require('./EventBus');
 const memoryService = require('./MemoryService');
 
 const REFLECTION_PROMPT = `You are a reflection specialist. After an AI agent completes a task, analyze the execution and extract learnings.
@@ -131,7 +132,7 @@ async function reflect(execution) {
       const entityGraph = require('./EntityGraph');
       const ids = await entityGraph.ingestExecution(execution);
       if (ids.length > 0) {
-        eventBus.emit('graph:entities_ingested', {
+        ports.events().emit('graph:entities_ingested', {
           executionId: execution.execution_id,
           count: ids.length,
           timestamp: new Date().toISOString()
@@ -146,7 +147,7 @@ async function reflect(execution) {
       const skillRecipes = require('./SkillRecipes');
       const recorded = await skillRecipes.recordFromExecution(execution);
       if (recorded && recorded.recipeId) {
-        eventBus.emit('recipe:recorded', {
+        ports.events().emit('recipe:recorded', {
           recipeId: recorded.recipeId,
           executionId: execution.execution_id,
           timestamp: new Date().toISOString()
@@ -159,7 +160,7 @@ async function reflect(execution) {
     const durationMs = Date.now() - reflectStart;
 
     // Emit reflection:completed event
-    eventBus.emit('reflection:completed', {
+    ports.events().emit('reflection:completed', {
       executionId: execution.execution_id,
       reflectionId,
       durationMs,

@@ -1,5 +1,7 @@
 // services/cognitive/ReasoningEngine.js — Unified JSON reasoning loop with corrective retry per Decision #11
-const { runInference } = require('../inference');
+// Inference comes through the runtime port (runtime/ports.js), looked up per call.
+const ports = require('./runtime/ports');
+const runInference = (args) => ports.inference().run(args);
 
 /**
  * Valid action types from the unified action schema (Phase 3 spec)

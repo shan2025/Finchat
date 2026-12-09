@@ -1,6 +1,7 @@
 // services/cognitive/ContextBuilder.js — Builds LLM context for the Cognitive Core reasoning loop
 const { getPersona, STUDY_MODE_DIRECTIVE } = require('../personas');
-const { listTools, toolTrust } = require('./ToolRegistry');
+// The tool catalogue and trust levels come from the runtime's tool provider.
+const ports = require('./runtime/ports');
 
 /**
  * Build a tool description block for the system prompt.
@@ -34,7 +35,7 @@ function _firstSentence(text, cap = 150) {
  * that run. See CATALOGUE_COMPACT below for why.
  */
 function buildToolDescriptions(allowWeb = true, agentId = null, { compact = false, agentTools = null } = {}) {
-  const tools = listTools({ allowWeb, agentId, agentTools });
+  const tools = ports.tools().list({ allowWeb, agentId, agentTools });
   if (tools.length === 0) return '';
 
   const toolLines = tools.map(t => {
@@ -340,7 +341,7 @@ function packToolResults(toolResults, budget = TOOL_BLOCK_BUDGET) {
 function fitToolResults(toolResults, budget = TOOL_BLOCK_BUDGET) {
   const entries = toolResults.map(tr => ({
     tool: tr.tool,
-    trust: toolTrust(tr.tool),
+    trust: ports.tools().trust(tr.tool),
     text: typeof tr.result === 'string' ? tr.result : JSON.stringify(tr.result)
   }));
   if (!entries.length) return [];

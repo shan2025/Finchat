@@ -20,7 +20,9 @@
 // with users.tool_risk_policy, e.g. {"write_own": "ask"}. A setting can never
 // loosen anything: the only value read is "ask", so no stored value can make
 // money or host calls run unasked.
-const { query } = require('../../database');
+// Run-time reads go through the runtime store port (runtime/ports.js);
+// saving a user's policy is FinChat's settings route and stays on its database.
+const ports = require('./runtime/ports');
 
 const RISK_TIERS = ['read', 'write_own', 'external', 'money', 'host'];
 const DEFAULT_POLICY = Object.freeze({
@@ -104,8 +106,7 @@ async function loadUserPolicy(userId, runContext = null) {
   let policy = {};
   if (userId && userId !== 'system') {
     try {
-      const res = await query('SELECT tool_risk_policy FROM users WHERE user_id = $1', [userId]);
-      policy = cleanPolicy(res.rows[0] && res.rows[0].tool_risk_policy);
+      policy = cleanPolicy(await ports.store().policy.userPolicy(userId));
     } catch (err) {
       console.warn(`ToolPolicy: could not read tool_risk_policy for ${userId}, asking for write_own: ${err.message}`);
       policy = { ...UNREADABLE_POLICY };
@@ -117,7 +118,7 @@ async function loadUserPolicy(userId, runContext = null) {
 
 async function saveUserPolicy(userId, raw) {
   const policy = cleanPolicy(raw);
-  await query('UPDATE users SET tool_risk_policy = $1::jsonb WHERE user_id = $2', [JSON.stringify(policy), userId]);
+  await require('../../database').query('UPDATE users SET tool_risk_policy = $1::jsonb WHERE user_id = $2', [JSON.stringify(policy), userId]);
   return policy;
 }
 
@@ -129,16 +130,8 @@ async function saveUserPolicy(userId, raw) {
 async function moneyAllowanceLeft(userId, moneyTools, limit = MONEY_DAILY_LIMIT) {
   if (!userId || userId === 'system' || !moneyTools.length) return 0;
   try {
-    const res = await query(`
-      SELECT COUNT(*)::int AS n
-        FROM tool_calls tc
-        JOIN executions e ON e.execution_id = tc.execution_id
-       WHERE e.user_id = $1
-         AND tc.tool_name = ANY($2)
-         AND tc.status = 'completed'
-         AND tc.created_at > now() - interval '1 day'
-    `, [userId, moneyTools]);
-    return Math.max(0, limit - ((res.rows[0] && res.rows[0].n) || 0));
+    const used = await ports.store().policy.moneyCallsToday(userId, moneyTools);
+    return Math.max(0, limit - (Number(used) || 0));
   } catch (err) {
     console.error(`ToolPolicy: money allowance lookup failed for ${userId}, refusing: ${err.message}`);
     return 0;

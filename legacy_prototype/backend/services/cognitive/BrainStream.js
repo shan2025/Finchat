@@ -5,7 +5,8 @@
 // map taxonomy from ExecutionTrace so a tool/entity lands on the same building
 // live as it does on the persisted replay. realtime.js routes brain:pulse to
 // the owning user's socket room; the persisted rows remain the source of truth.
-const { eventBus } = require('./EventBus');
+// Pulses go out through the runtime's event sink (runtime/ports.js).
+const ports = require('./runtime/ports');
 const { toolLocation, entityLocation, agentMeta } = require('./ExecutionTrace');
 
 // Every pulse must carry userId — realtime.js drops ownerless events, so a
@@ -30,7 +31,7 @@ function pulse(type, data) {
   if (!data || !data.userId || !data.executionId) return;
   const link = children.get(data.executionId);
   const extra = link ? { parentExecutionId: link.parentExecutionId, delegateAgent: link.delegateAgent } : null;
-  try { eventBus.emit('brain:pulse', { type, ts: Date.now(), ...data, ...(extra || {}) }); }
+  try { ports.events().emit('brain:pulse', { type, ts: Date.now(), ...data, ...(extra || {}) }); }
   catch (_) { /* telemetry must never break a run */ }
 }
 

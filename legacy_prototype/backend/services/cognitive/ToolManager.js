@@ -1,13 +1,14 @@
 // services/cognitive/ToolManager.js — Orchestrates tool execution: permission -> cache -> rate limit -> execute -> normalize -> log
-const { query } = require('../../database');
-const { cacheGet, cacheSet, redisCommand } = require('../redis');
+// Storage, cache, tool lookup and implementations come through the runtime
+// ports (runtime/ports.js): FinChat's Postgres and Redis by default.
+const ports = require('./runtime/ports');
 const {
-  getToolMeta, ADVANCED_SYSTEM_TOOLS, HOST_ACCESS_TOOLS, ADMIN_AGENT_ID,
+  ADVANCED_SYSTEM_TOOLS, HOST_ACCESS_TOOLS, ADMIN_AGENT_ID,
   systemToolsFor
 } = require('./ToolRegistry');
 const { checkInput } = require('./schemaCheck');
 const toolPolicy = require('./toolPolicy');
-const { isMcpName, serverOf, wildcardFor } = require('../mcp/names');
+const { isMcpName } = require('../mcp/names');
 
 // Tool implementation map — maps tool names to their execute() functions
 const TOOL_IMPLEMENTATIONS = {
@@ -112,20 +113,9 @@ async function checkPermission(agentId, toolName, userId = null) {
   }
 
   try {
-    // An MCP tool is granted per server with a wildcard row (mcp__<server>__*,
-    // written when the operator saves the server). A row for the exact tool
-    // name wins over it, so one tool can be withheld by hand.
-    const server = isMcpName(toolName) ? serverOf(toolName) : null;
-    const res = server
-      ? await query(
-        `SELECT allowed FROM tool_permissions WHERE agent_id = $1 AND tool_name IN ($2, $3)
-          ORDER BY (tool_name = $2) DESC LIMIT 1`,
-        [agentId, toolName, wildcardFor(server)])
-      : await query(
-        'SELECT allowed FROM tool_permissions WHERE agent_id = $1 AND tool_name = $2',
-        [agentId, toolName]);
-    if (res.rows.length === 0) return false;
-    return Number(res.rows[0].allowed) === 1;
+    // The store answers whether a grant row exists (for an MCP tool, its
+    // server's wildcard row unless an exact row overrides it).
+    return Boolean(await ports.store().permissions.allowed(agentId, toolName));
   } catch (err) {
     // A database outage must not hand out tools, least of all shell access.
     console.error(`🔒 ToolManager: permission lookup failed for "${toolName}" (${agentId}) — denying: ${err.message}`);
@@ -139,32 +129,7 @@ async function checkPermission(agentId, toolName, userId = null) {
  */
 async function checkRateLimit(toolName, limitPerMinute) {
   if (!limitPerMinute || limitPerMinute <= 0) return { allowed: true, remaining: Infinity };
-
-  const key = `ratelimit:${toolName}`;
-  const now = Date.now();
-  const windowMs = 60000;
-
-  try {
-    // Remove entries outside the sliding window
-    await redisCommand(['ZREMRANGEBYSCORE', key, '0', String(now - windowMs)]);
-    
-    // Count entries in the current window
-    const countResult = await redisCommand(['ZCARD', key]);
-    const currentCount = parseInt(countResult) || 0;
-
-    if (currentCount >= limitPerMinute) {
-      return { allowed: false, remaining: 0 };
-    }
-
-    // Add the current request to the window
-    await redisCommand(['ZADD', key, String(now), `${now}_${Math.random()}`]);
-    await redisCommand(['EXPIRE', key, '120']); // TTL slightly over 1 minute
-
-    return { allowed: true, remaining: limitPerMinute - currentCount - 1 };
-  } catch {
-    // If Redis is unavailable, allow the request (fail open)
-    return { allowed: true, remaining: limitPerMinute };
-  }
+  return ports.store().cache.rateLimit(toolName, limitPerMinute);
 }
 
 /**
@@ -184,7 +149,7 @@ async function checkRateLimit(toolName, limitPerMinute) {
  * @returns {Promise<{ output: any, cached: boolean, durationMs: number, callId: string }>}
  */
 async function executeTool({ executionId, agentId, toolName, input, allowWeb = true, approvedTools = [], context = {}, validate = false }) {
-  const meta = getToolMeta(toolName, context.userId);
+  const meta = ports.tools().meta(toolName, context.userId);
   if (!meta) {
     throw new Error(`Unknown tool: "${toolName}". Available tools: ${Object.keys(TOOL_IMPLEMENTATIONS).join(', ')}`);
   }
@@ -232,7 +197,7 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
   // Money: no more than the daily allowance however many are approved. Checked
   // before asking, so nobody is shown a card for a call that cannot run.
   if (tier === 'money') {
-    const moneyTools = Object.keys(TOOL_IMPLEMENTATIONS).filter(n => (getToolMeta(n) || {}).risk === 'money');
+    const moneyTools = Object.keys(TOOL_IMPLEMENTATIONS).filter(n => (ports.tools().meta(n) || {}).risk === 'money');
     const left = await toolPolicy.moneyAllowanceLeft(context.userId, moneyTools.length ? moneyTools : [toolName]);
     if (left <= 0) {
       throw new Error(`Tool "${toolName}" moves money and today's limit of ${toolPolicy.MONEY_DAILY_LIMIT} such actions is used up. Tell the user; do not retry today.`);
@@ -260,10 +225,9 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
     }
   }
 
-  // MCP tools run through the same pipeline; only the last step differs.
-  const impl = TOOL_IMPLEMENTATIONS[toolName] || (isMcpName(toolName)
-    ? { execute: (toolInput) => mcpRegistry().call(toolName, toolInput, context.userId) }
-    : null);
+  // The tool provider supplies the implementation; MCP tools and a runtime's
+  // own tools run through the same pipeline as FinChat's.
+  const impl = ports.tools().implementation(toolName, context.userId);
   if (!impl || typeof impl.execute !== 'function') {
     throw new Error(`Tool "${toolName}" is registered but has no execute() implementation`);
   }
@@ -281,7 +245,7 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
   const cacheable = meta.cacheTTLSeconds !== 0;
   const inputKey = typeof input === 'string' ? input : JSON.stringify(input);
   const cacheKey = `tool:${toolName}:${inputKey}`;
-  const cached = cacheable ? await cacheGet(cacheKey) : null;
+  const cached = cacheable ? await ports.store().cache.get(cacheKey) : null;
   if (cached) {
     // Log as cached hit
     const callId = genId('tc');
@@ -322,7 +286,7 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
 
   // 6. Cache successful results
   if (!error && output && cacheable) {
-    await cacheSet(cacheKey, output, meta.cacheTTLSeconds || 300);
+    await ports.store().cache.set(cacheKey, output, meta.cacheTTLSeconds || 300);
   }
 
   if (error) {
@@ -336,46 +300,34 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
  * Log a tool call record to the tool_calls table.
  */
 async function logToolCall(callId, executionId, agentId, toolName, input, status) {
-  // Use 'system' as agent_id if none provided, to satisfy NOT NULL constraint
-  const safeAgentId = agentId || 'system';
-  
-  try {
-    await query(`
-      INSERT INTO tool_calls (call_id, execution_id, agent_id, tool_name, arguments, status)
-      VALUES ($1, $2, $3, $4, $5, $6)
-    `, [callId, executionId, safeAgentId, toolName, JSON.stringify({ input }), status]);
-  } catch (err) {
-    console.warn(`⚠️ ToolManager: Failed to log tool_call: ${err.message}`);
-  }
+  return ports.store().toolLog.call(callId, executionId, agentId, toolName, input, status);
 }
 
 /**
  * Update the status of an existing tool call.
  */
 async function updateToolCallStatus(callId, status) {
-  try {
-    await query('UPDATE tool_calls SET status = $1 WHERE call_id = $2', [status, callId]);
-  } catch (err) {
-    console.warn(`⚠️ ToolManager: Failed to update tool_call status: ${err.message}`);
-  }
+  return ports.store().toolLog.status(callId, status);
 }
 
 /**
  * Log a tool result record to the tool_results table.
  */
 async function logToolResult(callId, output, error, cached, durationMs) {
-  const resultId = genId('tr');
-  try {
-    await query(`
-      INSERT INTO tool_results (result_id, call_id, output, error, cached, duration_ms)
-      VALUES ($1, $2, $3, $4, $5, $6)
-    `, [resultId, callId, output ? JSON.stringify(output) : null, error, cached ? 1 : 0, durationMs]);
-  } catch (err) {
-    console.warn(`⚠️ ToolManager: Failed to log tool_result: ${err.message}`);
-  }
+  return ports.store().toolLog.result(callId, output, error, cached, durationMs);
+}
+
+/**
+ * FinChat's own implementation of a tool (and an MCP server's, by name) — what
+ * the default tool provider (runtime/finchat.js) hands the pipeline.
+ */
+function builtinImplementation(toolName, userId) {
+  if (TOOL_IMPLEMENTATIONS[toolName]) return TOOL_IMPLEMENTATIONS[toolName];
+  if (isMcpName(toolName)) return { execute: (toolInput) => mcpRegistry().call(toolName, toolInput, userId) };
+  return null;
 }
 
 module.exports = {
-  executeTool, checkPermission, checkRateLimit, ApprovalRequiredError,
+  executeTool, checkPermission, checkRateLimit, ApprovalRequiredError, builtinImplementation,
   HOST_ACCESS_TOOLS, ADMIN_AGENT_ID
 };

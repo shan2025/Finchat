@@ -6,24 +6,21 @@ const { toolDefinitions, MAKE_PLAN, MAX_CALLS_PER_TURN } = require('./nativeTool
 const { cachedDiscount } = require('./tokenBudget');
 const { createTranscript } = require('./Transcript');
 const { compactIfNeeded } = require('./Compaction');
-const { executionMessageRepository } = require('../../repositories/ExecutionMessageRepository');
 const { plan: generatePlan } = require('./PlanningEngine');
 const { resolveStepInput } = require('./planReferences');
-const { retrieveEnrichedContext, appendToScratchpad } = require('./MemoryService');
-const { reflect } = require('./ReflectionEngine');
-const { eventBus } = require('./EventBus');
 const { runWithStallClock, stalledMs, recordStall } = require('./StallClock');
 const { createExecution, updateState, completeExecution, failExecution, checkBudget, incrementUsage, evaluateBudget } = require('./ExecutionManager');
 const { STATES, WAIT_REASONS } = require('./StateMachine');
 const brainStream = require('./BrainStream');
 const hooks = require('./hooks');
-const { toolScope } = require('./ToolRegistry');
 const RaceState = require('./RaceState');
-const { getRouteStatsCached, scoreLegs, districtOf } = require('./RouteStats');
-const { getLearnedWeights } = require('./RouteOptimizer');
+const { scoreLegs, districtOf } = require('./RouteStats');
 const { TOOL_DISTRICT, DEFAULT_DISTRICT } = require('./toolDistricts');
-const { classifyTask } = require('../AgentLeaderboard');
-const { query } = require('../../database');
+const { classifyTask } = require('./taskClassifier');
+// Storage, inference, tools and events are the runtime's ports (runtime/ports.js):
+// FinChat's Postgres, provider router, registry and EventBus unless a caller
+// runs under its own (withPorts). Policy stays here; the ports only do IO.
+const ports = require('./runtime/ports');
 
 // Display name per district, derived from the shared taxonomy, for route hints.
 const DISTRICT_NAME = (() => {
@@ -165,12 +162,20 @@ async function logPhase(executionId, phase, stepNumber, content, startedAt) {
   const endedAt = new Date();
   const durationMs = endedAt.getTime() - startedAt.getTime();
 
-  await query(`
-    INSERT INTO execution_logs (execution_id, phase, step_number, content, started_at, ended_at, duration_ms)
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
-  `, [executionId, phase, stepNumber, JSON.stringify(content), startedAt, endedAt, durationMs]);
+  await ports.store().executions.logPhase(executionId, phase, stepNumber, content, startedAt, endedAt, durationMs);
 
   return { phase, stepNumber, durationMs };
+}
+
+/**
+ * Merge a patch into the execution's metrics. Best-effort: telemetry must
+ * never fail a run, so a store error (or a store that throws synchronously)
+ * is swallowed.
+ */
+function patchMetrics(executionId, patch) {
+  return Promise.resolve()
+    .then(() => ports.store().executions.patchMetrics(executionId, patch))
+    .catch(() => {});
 }
 
 /**
@@ -240,8 +245,7 @@ async function _runWithinStallClock({
   // for rather than all 18. Read from the same config load, not a second query.
   let agentTools = null;
   try {
-    const { getAgentConfig } = require('../agents/AgentRegistry');
-    const cfg = await getAgentConfig(agentName);
+    const cfg = await ports.store().agents.get(agentName);
     if (cfg && Array.isArray(cfg.tools) && cfg.tools.length > 0) agentTools = cfg.tools;
     if (cfg && cfg.runtimeSettings) {
       agentTraits = cfg.runtimeSettings;
@@ -268,7 +272,7 @@ async function _runWithinStallClock({
   // which toolScope takes as exact: no domain, admin or MCP rule widens it.
   if (parent) {
     const ceiling = new Set(parent.toolScope || []);
-    agentTools = new Set([...toolScope(agentName, agentTools)].filter(t => ceiling.has(t) && t !== 'delegate'));
+    agentTools = new Set([...ports.tools().scope(agentName, agentTools)].filter(t => ceiling.has(t) && t !== 'delegate'));
   }
 
   // 1. Create execution record.
@@ -331,7 +335,7 @@ async function _runWithinStallClock({
   // now). Best-effort, like the metrics stamps: a missing link must not fail
   // the child.
   if (parent && parent.executionId && !resume) {
-    query('UPDATE executions SET parent_execution_id = $1 WHERE execution_id = $2', [parent.executionId, execId])
+    Promise.resolve().then(() => ports.store().executions.linkParent(execId, parent.executionId))
       .catch(err => console.warn(`⚠️ CognitiveCore: could not link ${execId} to parent ${parent.executionId}: ${err.message}`));
   }
   // The hours a run sat waiting for a person are not working time. Charged to
@@ -356,10 +360,7 @@ async function _runWithinStallClock({
   if (raceId) metaPatch.raceId = raceId;
   if (routing) metaPatch.routing = routing;
   if (Object.keys(metaPatch).length) {
-    query(
-      `UPDATE executions SET metrics = COALESCE(metrics, '{}'::jsonb) || $1::jsonb WHERE execution_id = $2`,
-      [JSON.stringify(metaPatch), execId]
-    ).catch(() => { /* best-effort; the run must not fail on a telemetry write */ });
+    patchMetrics(execId, metaPatch);
   }
   // Contest-awareness: enrol this lane so the competing lanes can see it live.
   if (raceId) RaceState.register(raceId, execId, agentName);
@@ -368,10 +369,10 @@ async function _runWithinStallClock({
   // still works from accumulatedToolResults; this saves each turn as it ends.
   const transcript = resume
     ? createTranscript({
-        executionId: execId, repository: executionMessageRepository,
+        executionId: execId, repository: ports.store().transcripts,
         startSeq: resume.nextSeq, written: resume.entries.length, syntheticStart: resume.nextSynthetic
       })
-    : createTranscript({ executionId: execId, repository: executionMessageRepository });
+    : createTranscript({ executionId: execId, repository: ports.store().transcripts });
   if (resume) { if (resume.note) transcript.note(resume.note); } else transcript.goal(goal);
   let lastTurnMeta = null;   // the finished turn's thought and cost, saved with its results
   let compactions = 0;
@@ -392,7 +393,7 @@ async function _runWithinStallClock({
     allowWeb,
     depth: parent ? 1 : 0,
     ceilingAgents: parent ? [parent.agentId, ...(parent.ceilingAgents || [])].filter(Boolean) : [],
-    toolScope: [...toolScope(agentName, agentTools)],
+    toolScope: [...ports.tools().scope(agentName, agentTools)],
     missionId: typeof conversationId === 'string' && conversationId.startsWith('mission_')
       ? conversationId.slice('mission_'.length)
       : null
@@ -425,8 +426,7 @@ async function _runWithinStallClock({
   // otherwise mean 8 identical round-trips to Supabase per chat turn.
   let userPreferences = [];
   try {
-    const { getUserPreferences } = require('./MemoryEngine');
-    userPreferences = await getUserPreferences(userId);
+    userPreferences = await ports.store().memory.preferences(userId);
   } catch (prefErr) {
     console.warn(`⚠️ CognitiveCore: could not load user preferences: ${prefErr.message}`);
   }
@@ -554,7 +554,7 @@ async function _runWithinStallClock({
     // turn only repeated the same embedding call and queries. It also
     // re-counted: every turn bumped the recipes' times_reused and recorded
     // another activation for the same recalled concepts.
-    const enriched = await retrieveEnrichedContext({
+    const enriched = await ports.store().memory.retrieve({
       userId,
       conversationId,
       goal,
@@ -606,10 +606,8 @@ async function _runWithinStallClock({
     // wait is not charged as runtime), its step number (so step numbers keep
     // rising), and the call waiting for approval. Best-effort: without it a
     // resume still works, just more conservatively.
-    const recordParking = ({ pendingCall }) => query(
-      `UPDATE executions SET metrics = COALESCE(metrics, '{}'::jsonb) || $1::jsonb WHERE execution_id = $2`,
-      [JSON.stringify({ tokenDiscount, parkedAt: Date.now(), parkedStep: stepNumber, pendingCall }), execId]
-    ).catch(() => {});
+    const recordParking = ({ pendingCall }) =>
+      patchMetrics(execId, { tokenDiscount, parkedAt: Date.now(), parkedStep: stepNumber, pendingCall });
 
     for (let i = 0; i < iterationCeiling; i++) {
       recordTurn();
@@ -620,8 +618,7 @@ async function _runWithinStallClock({
       const compactedRun = await compactIfNeeded(accumulatedToolResults, {
         goal,
         summarize: async (messages) => {
-          const { runInference } = require('../inference');
-          const out = await runInference({
+          const out = await ports.inference().run({
             messages, temperature: 0, workload: 'extraction', feature: 'compaction',
             userId, agentId: agentName
           });
@@ -701,13 +698,15 @@ async function _runWithinStallClock({
         // uncovered legs, nudged by learned district transitions.
         try {
           const taskType = classifyTask(goal);
-          const { byTask } = await getRouteStatsCached({ userId });
+          // Route history is optional: a runtime without it plans no legs.
+          const routes = ports.store().routes;
+          const byTask = routes ? await routes.statsByTask(userId) : {};
           const districtStats = (byTask && byTask[taskType]) || {};
           const legs = Object.keys(districtStats).map(d => ({ district: d }));
           if (legs.length) {
             const rivalCovered = RaceState.rivalCoveredDistricts(raceId, execId).filter(d => !myDistricts.includes(d));
             // The learned map (global, nightly) and this lane's current position.
-            const transitionWeights = await getLearnedWeights({ taskType }).catch(() => null);
+            const transitionWeights = await Promise.resolve().then(() => routes.learnedWeights(taskType)).catch(() => null);
             const lastTool = accumulatedToolResults.length ? accumulatedToolResults[accumulatedToolResults.length - 1].tool : null;
             const lastDistrict = lastTool ? districtOf(lastTool) : null;
             const scored = scoreLegs({
@@ -861,7 +860,7 @@ async function _runWithinStallClock({
           thought: result.action.thought
         }, thinkStart);
 
-        eventBus.emit('execution:waiting', {
+        ports.events().emit('execution:waiting', {
           executionId: execId,
           userId,
           reason: waitReason,
@@ -1126,8 +1125,7 @@ async function _runWithinStallClock({
         ? ` — it ${RISK_DESCRIPTIONS[pendingApproval.risk]} (${pendingApproval.risk.replace('_', ' ')})`
         : '';
       try {
-        const { createNotification } = require('../notifications');
-        await createNotification({
+        await ports.events().notify({
           userId,
           type: 'approval',
           title: `✋ ${agentName} needs your approval`,
@@ -1170,14 +1168,11 @@ async function _runWithinStallClock({
     // included: they are the comparison the native numbers are read against.
     // `nativeOffered` tells a JSON turn that fell back from one that never had
     // the choice. Best-effort, like the routing stamp above.
-    query(
-      `UPDATE executions SET metrics = COALESCE(metrics, '{}'::jsonb) || $1::jsonb WHERE execution_id = $2`,
-      [JSON.stringify({
-        protocol: { native: nativeTurns, json: jsonTurns, nativeOffered: Boolean(nativeOn) },
-        compactions,
-        ...(parent && parent.executionId ? { delegatedBy: parent.agentId || null } : {})
-      }), execId]
-    ).catch(() => { /* telemetry must not fail the run */ });
+    patchMetrics(execId, {
+      protocol: { native: nativeTurns, json: jsonTurns, nativeOffered: Boolean(nativeOn) },
+      compactions,
+      ...(parent && parent.executionId ? { delegatedBy: parent.agentId || null } : {})
+    });
 
     const completed = await completeExecution(execId, {
       result: finalResponse,
@@ -1197,7 +1192,7 @@ async function _runWithinStallClock({
 
     // Emit execution:completed event. userId is required for the socket bridge
     // in server.js to route this pulse to the owning user instead of dropping it.
-    eventBus.emit('execution:completed', {
+    ports.events().emit('execution:completed', {
       executionId: execId,
       userId,
       completionReason,
@@ -1205,7 +1200,7 @@ async function _runWithinStallClock({
     });
 
     // Fire-and-forget reflection per Decision #6 — NEVER awaited, NEVER blocks the response
-    reflect(completed).catch(err =>
+    Promise.resolve().then(() => ports.store().memory.reflect(completed)).catch(err =>
       console.warn(`⚠️ ReflectionEngine (fire-and-forget) error: ${err.message}`)
     );
 
@@ -1254,14 +1249,11 @@ async function _runWithinStallClock({
  * @param {string} [options.resumptionMessage='Approved']
  */
 async function resumeExecution(executionId, { userId = 'system', modifiedParameters = {}, resumptionMessage = 'Approved', approvedTools = [] } = {}) {
-  const { query } = require('../../database');
-  const { appendToScratchpad } = require('./MemoryService');
-
-  const res = await query('SELECT * FROM executions WHERE execution_id = $1', [executionId]);
-  if (res.rows.length === 0) {
+  const store = ports.store();
+  const execution = await store.executions.findById(executionId);
+  if (!execution) {
     throw new Error(`Execution ${executionId} not found`);
   }
-  const execution = res.rows[0];
   if (execution.current_state !== 'waiting') {
     throw new Error(`Execution ${executionId} is not in WAITING state (current state: ${execution.current_state})`);
   }
@@ -1307,15 +1299,14 @@ async function resumeExecution(executionId, { userId = 'system', modifiedParamet
   // The run's transcript (Phase 2), read before anything changes. Empty for a
   // run that parked before transcripts were saved, or while migration 066 has
   // not run — those keep the old path below.
-  const { executionMessageRepository: transcripts } = require('../../repositories/ExecutionMessageRepository');
-  const rows = await transcripts.listByExecution(executionId);
+  const rows = await store.transcripts.listByExecution(executionId);
 
   const running = await updateState(executionId, STATES.RUNNING);
   // Keyed by the conversation, because that is the key run() reads working
   // memory back under. Keyed by executionId the note was written and never seen.
-  await appendToScratchpad(execution.conversation_id || executionId, `Resumed from wait state (${execution.wait_reason || 'human_approval'}): ${resumptionMessage}. Modified params: ${JSON.stringify(modifiedParameters)}`);
+  await store.memory.note(execution.conversation_id || executionId, `Resumed from wait state (${execution.wait_reason || 'human_approval'}): ${resumptionMessage}. Modified params: ${JSON.stringify(modifiedParameters)}`);
 
-  eventBus.emit('execution:resumed', {
+  ports.events().emit('execution:resumed', {
     executionId,
     resumptionMessage,
     modifiedParameters,

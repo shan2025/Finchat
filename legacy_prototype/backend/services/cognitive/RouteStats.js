@@ -10,9 +10,11 @@
 // executions, exactly like AgentLeaderboard derives agent stats. Leg-level token
 // cost is not persisted (tokens_used is per-execution), so the honest cost proxy
 // here is tool duration_ms; yield is whether the leg returned usable ground.
-const db = require('../../database');
+// Required at call time: CognitiveCore loads this file for the pure leg
+// scoring, and loading it must not open the database.
+const db = { query: (sql, params) => require('../../database').query(sql, params) };
 const microCache = require('../microCache');
-const { classifyTask } = require('../AgentLeaderboard');
+const { classifyTask } = require('./taskClassifier');
 
 // Reuse the SAME tool→district taxonomy the Agent Map and ExecutionTrace use,
 // so a scored leg maps to exactly the building the map already draws.

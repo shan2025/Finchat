@@ -183,12 +183,15 @@ const sentinelAudit = {
   name: 'sentinel-audit',
   observer: true,
   async onComplete(execution, ctx) {
-    const { SentinelAgent } = require('../agents/SentinelAgent');
-    const logged = await SentinelAgent.postLog(
-      { executionId: ctx.executionId, response: ctx.response || '', delegatedAgent: ctx.agentName },
-      { userId: ctx.userId, goal: ctx.goal }
-    );
-    return { auditTraceHash: logged.auditTraceHash };
+    // The runtime's event sink keeps the record (Sentinel's audit_logs by
+    // default); a sink without audit keeps none.
+    const events = require('./runtime/ports').events();
+    if (typeof events.audit !== 'function') return {};
+    const logged = await events.audit({
+      executionId: ctx.executionId, response: ctx.response, agentName: ctx.agentName,
+      userId: ctx.userId, goal: ctx.goal
+    });
+    return logged && logged.auditTraceHash ? { auditTraceHash: logged.auditTraceHash } : {};
   }
 };
 

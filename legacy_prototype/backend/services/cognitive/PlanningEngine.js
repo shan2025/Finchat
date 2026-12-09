@@ -1,7 +1,8 @@
 // services/cognitive/PlanningEngine.js — Generates structured multi-step plans for complex goals
-const { runInference } = require('../inference');
-const { query } = require('../../database');
-const { listTools, getToolNames } = require('./ToolRegistry');
+// Inference comes through the runtime port (runtime/ports.js), looked up per call.
+const ports = require('./runtime/ports');
+const runInference = (args) => ports.inference().run(args);
+const { getToolNames } = require('./ToolRegistry');
 
 // The tool list is built from the live ToolRegistry, so new tools are plannable
 // the moment they're registered (this prompt once hardcoded search+stocks only,
@@ -16,7 +17,7 @@ const { listTools, getToolNames } = require('./ToolRegistry');
 // Sprint AD Phase 4 a tool outside the domain has no tool_permissions row and is
 // refused, so a planner shown every tool plans steps that cannot run.
 function buildPlanningPrompt(agentId = null, agentTools = null) {
-  const toolLines = listTools({ agentId, agentTools })
+  const toolLines = ports.tools().list({ agentId, agentTools })
     .map(t => `  - "${t.name}": ${t.description.split('.')[0]}.`)
     .join('\n');
 
@@ -126,11 +127,12 @@ async function plan({ executionId, goal, agentId = null, agentTools = null, work
   // Store plan in executions.current_plan
   let stored = false;
   try {
-    await query(
-      'UPDATE executions SET current_plan = $1, updated_at = now() WHERE execution_id = $2',
-      [JSON.stringify(planData), executionId]
-    );
-    stored = true;
+    // Optional in a store: one without savePlan simply does not keep the plan.
+    const executions = ports.store().executions;
+    if (typeof executions.savePlan === 'function') {
+      await executions.savePlan(executionId, planData);
+      stored = true;
+    }
   } catch (err) {
     console.warn(`⚠️ PlanningEngine: Failed to store plan: ${err.message}`);
   }

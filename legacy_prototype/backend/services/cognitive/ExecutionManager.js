@@ -7,7 +7,6 @@
 // The module still exports the same flat functions it always did, bound to the
 // default repository, so existing `const { createExecution } = require(...)`
 // call sites are unaffected. Tests use createExecutionManager({ repository }).
-const { executionRepository } = require('../../repositories/ExecutionRepository');
 const { STATES, validateTransition, stateMachineEvents } = require('./StateMachine');
 
 /**
@@ -45,7 +44,9 @@ function evaluateBudget(row, now = Date.now(), { tokenDiscount = 0 } = {}) {
   };
 }
 
-function createExecutionManager({ repository = executionRepository } = {}) {
+function createExecutionManager({
+  repository = require('../../repositories/ExecutionRepository').executionRepository
+} = {}) {
   /**
    * Create a new execution record with budget defaults.
    */
@@ -197,8 +198,23 @@ function createExecutionManager({ repository = executionRepository } = {}) {
   };
 }
 
+// The flat exports run on the runtime's store (runtime/ports.js): FinChat's
+// ExecutionRepository by default, another runtime's executions store when the
+// run is under withPorts. One manager per store, built on first use.
+const managers = new WeakMap();
+function currentManager() {
+  const repository = require('./runtime/ports').store().executions;
+  let manager = managers.get(repository);
+  if (!manager) { manager = createExecutionManager({ repository }); managers.set(repository, manager); }
+  return manager;
+}
+const bound = {};
+for (const name of Object.keys(createExecutionManager({ repository: {} }))) {
+  bound[name] = (...args) => currentManager()[name](...args);
+}
+
 module.exports = {
-  ...createExecutionManager(),
+  ...bound,
   createExecutionManager,
   evaluateBudget,
 };

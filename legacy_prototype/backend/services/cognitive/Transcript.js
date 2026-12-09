@@ -12,7 +12,9 @@
 // failures). The loop awaits flush() before it returns, parks or fails, so the
 // transcript is complete whenever the execution row says the run stopped.
 
-const { toolTrust } = require('./ToolRegistry');
+// Trust levels come from the runtime's tool provider (runtime/ports.js).
+const ports = require('./runtime/ports');
+const toolTrust = (name) => ports.tools().trust(name);
 
 /**
  * @param {object} opts

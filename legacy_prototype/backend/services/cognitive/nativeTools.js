@@ -10,7 +10,7 @@
 // This module only translates. Which turns go native is CognitiveCore's call,
 // and the JSON-action protocol stays as the fallback for any turn a
 // tool-calling provider cannot serve.
-const { listTools } = require('./ToolRegistry');
+const ports = require('./runtime/ports');
 
 /** Pseudo-tool: the model asks the core to run PlanningEngine, as action "plan" does. */
 const MAKE_PLAN = 'make_plan';
@@ -94,7 +94,7 @@ function parametersOf(schema, { compact = false } = {}) {
  * part of the cached prompt prefix, so they must not change between turns.
  */
 function toolDefinitions({ allowWeb = true, agentId = null, agentTools = null, planning = true, maxChars = DEFINITIONS_MAX_CHARS } = {}) {
-  const tools = listTools({ allowWeb, agentId, agentTools });
+  const tools = ports.tools().list({ allowWeb, agentId, agentTools });
   const render = (compact) => tools.map(t => ({
     type: 'function',
     function: {
