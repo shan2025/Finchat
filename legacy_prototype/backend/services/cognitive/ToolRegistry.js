@@ -832,6 +832,21 @@ const TOOLS = {
     rateLimitPerMinute: 10
   },
 
+  use_skill: {
+    name: 'use_skill',
+    risk: 'read',
+    // listTools appends this agent's catalogue ("name": description | ...) and
+    // hides the tool from an agent with no skills. See services/cognitive/skills.js.
+    description: 'Open one of your authored skills: a written procedure for a kind of task. Call it BEFORE starting a task that matches a skill below, then follow the instructions it returns. Input: {"name":"<skill name>"}. Skills:',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'The skill name, exactly as listed' } },
+      required: ['name']
+    },
+    cacheTTLSeconds: 0,
+    rateLimitPerMinute: 60
+  },
+
   bash: {
     name: 'bash',
     risk: 'host',
@@ -956,6 +971,8 @@ const TOOL_TRUST = {
   analytics: 'provider',
   bash: 'system', file_read: 'system', file_write: 'system', file_edit: 'system',
   glob: 'system', diagnostics: 'system', system_status: 'system',
+  // Written by the operator and reviewed in the repo, like the system prompt.
+  use_skill: 'system',
   // A compaction summary (Compaction.js) is a model's restatement of earlier
   // results, web pages among them. It inherits the least trusted of its
   // sources, and there is no cheap way to know which those were — so: web.
@@ -1064,6 +1081,11 @@ const ALWAYS_AVAILABLE_TOOLS = new Set(['search', 'wikipedia']);
 // to plato), not something every agent with an empty list should inherit.
 const OPT_IN_TOOLS = new Set(['delegate']);
 
+// Tools every agent holds whatever its configured domain. use_skill only opens
+// skills the agent is already shown (and is hidden when it has none), so it
+// grants nothing beyond the agent's own tools. Migration 070 grants it to all.
+const UNIVERSAL_TOOLS = new Set(['use_skill']);
+
 /**
  * List registered tools for injecting into system prompts.
  *
@@ -1105,12 +1127,17 @@ const OPT_IN_TOOLS = new Set(['delegate']);
  */
 function listTools({ allowWeb = true, agentId = null, agentTools = null } = {}) {
   const scope = toolScope(agentId, agentTools);
+  // use_skill carries this agent's catalogue in its description, and is not
+  // offered at all to an agent with no skills.
+  const { skillsFor, catalogue } = require('./skills');
+  const skills = scope.has('use_skill') ? skillsFor(agentId, scope) : [];
   return Object.values(TOOLS)
     .filter(t => allowWeb || !t.web)
     .filter(t => scope.has(t.name))
+    .filter(t => t.name !== 'use_skill' || skills.length > 0)
     .map(t => ({
       name: t.name,
-      description: t.description,
+      description: t.name === 'use_skill' ? `${t.description} ${catalogue(skills)}` : t.description,
       inputSchema: t.inputSchema,
       web: !!t.web
     }));
@@ -1133,7 +1160,7 @@ function toolScope(agentId = null, agentTools = null) {
   // ["search"], which as a restriction would break exactly the case it exists
   // to handle.
   const scoped = !isAdmin && Array.isArray(agentTools) && agentTools.length > 0
-    ? new Set([...agentTools, ...ALWAYS_AVAILABLE_TOOLS])
+    ? new Set([...agentTools, ...ALWAYS_AVAILABLE_TOOLS, ...UNIVERSAL_TOOLS])
     : null;
 
   // The system tools THIS agent may hold. Note this is separate from `isAdmin`
@@ -1157,7 +1184,7 @@ function getToolNames() {
 
 module.exports = {
   TOOLS, getToolMeta, listTools, toolScope, getToolNames, toolTrust, TOOL_TRUST,
-  ADVANCED_SYSTEM_TOOLS, HOST_ACCESS_TOOLS, ADMIN_AGENT_ID, ALWAYS_AVAILABLE_TOOLS, OPT_IN_TOOLS,
+  ADVANCED_SYSTEM_TOOLS, HOST_ACCESS_TOOLS, ADMIN_AGENT_ID, ALWAYS_AVAILABLE_TOOLS, OPT_IN_TOOLS, UNIVERSAL_TOOLS,
   systemToolsFor, DIAGNOSTIC_AGENT_ID, DIAGNOSTIC_READ_TOOLS, HOPPER_HOST_TOOLS,
   HOST_TOOLS_ENABLED
 };

@@ -47,7 +47,8 @@ const TOOL_IMPLEMENTATIONS = {
   file_write: require('../../tools/FileWriteTool'),
   file_edit: require('../../tools/FileEditTool'),
   glob: require('../../tools/GlobTool'),
-  delegate: require('../../tools/DelegateTool')
+  delegate: require('../../tools/DelegateTool'),
+  use_skill: require('../../tools/UseSkillTool')
 };
 
 /**

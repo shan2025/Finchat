@@ -63,10 +63,11 @@ describe('the seed rule is the rule agents are shown by', () => {
   const LATER_GRANTS = {
     plato: ['delegate'] // 069
   };
+  const LATER_GRANTS_ALL = ['use_skill']; // 070
   function seededFor(agentId, tools) {
     const all = !Array.isArray(tools) || tools.length === 0 || agentId === 'plato';
     const granted = seed.ORDINARY_TOOLS.filter(t => all || tools.includes(t) || ['search', 'wikipedia'].includes(t));
-    return new Set([...granted, ...(SYSTEM_READ[agentId] || []), ...(LATER_GRANTS[agentId] || [])]);
+    return new Set([...granted, ...(SYSTEM_READ[agentId] || []), ...(LATER_GRANTS[agentId] || []), ...LATER_GRANTS_ALL]);
   }
 
   const { agents } = require('../evals/agents.json');
