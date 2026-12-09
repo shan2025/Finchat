@@ -123,7 +123,35 @@ async function buildExecutionTrace({ executionId, userId = null }) {
     'SELECT phase, step_number, content, started_at FROM execution_logs WHERE execution_id = $1 ORDER BY step_number ASC, log_id ASC',
     [executionId]
   );
-  const logs = logsRes.rows;
+  let logs = logsRes.rows;
+
+  // A delegated child's tool calls belong on the parent's route: they are
+  // where the run went. Each child's using_tool entries are placed just before
+  // the parent's matching `delegate` entry (logged when the child returned).
+  try {
+    const kids = (await query(
+      'SELECT execution_id, assigned_agent FROM executions WHERE parent_execution_id = $1 ORDER BY created_at ASC',
+      [executionId]
+    )).rows;
+    if (kids.length) {
+      const kidLogs = [];
+      for (const k of kids) {
+        const r = await query(
+          "SELECT phase, step_number, content, started_at FROM execution_logs WHERE execution_id = $1 AND phase = 'using_tool' ORDER BY step_number ASC, log_id ASC",
+          [k.execution_id]
+        );
+        kidLogs.push(r.rows.map(row => ({ ...row, child: { executionId: k.execution_id, agent: k.assigned_agent } })));
+      }
+      const merged = [];
+      let next = 0;
+      for (const lg of logs) {
+        if (lg.phase === 'using_tool' && lg.content && lg.content.tool === 'delegate' && next < kidLogs.length) merged.push(...kidLogs[next++]);
+        merged.push(lg);
+      }
+      while (next < kidLogs.length) merged.push(...kidLogs[next++]);
+      logs = merged;
+    }
+  } catch (_) { /* children are optional context */ }
 
   let toolRows = [];
   try {
@@ -212,7 +240,16 @@ async function buildExecutionTrace({ executionId, userId = null }) {
   for (const lg of logs) {
     const c = lg.content || {};
     const at = relMs(lg.started_at);
-    if (lg.phase === 'using_tool') {
+    if (lg.phase === 'using_tool' && lg.child) {
+      const tool = c.tool || 'tool';
+      const who = agentMeta(lg.child.agent).name;
+      const bId = toolBuilding(tool);
+      const b = buildings.find((x) => x.id === bId); if (b) b.uses++;
+      const errored = !!c.error;
+      const why = `${who} (delegated): ${errored ? `"${tool}" failed: ${asText(c.error)}` : `used ${toolLabel(tool)}`}`;
+      waypoints.push({ buildingId: bId, reason: why, detail: asText(c.input) || null, tool, atMs: at, offRoad: errored, phase: 'tool', delegate: lg.child.agent });
+      events.push({ atMs: at, title: `${who} used ${toolLabel(tool)}`, body: errored ? 'Failed: ' + asText(c.error) : `Delegated by ${meta.name}`, kind: errored ? 'fog' : (lg.child.agent || 'plato') });
+    } else if (lg.phase === 'using_tool') {
       const tool = c.tool || (toolRows[toolCursor] && toolRows[toolCursor].tool_name) || 'tool';
       const bId = toolBuilding(tool);
       const b = buildings.find((x) => x.id === bId); if (b) b.uses++;

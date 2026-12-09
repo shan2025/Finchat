@@ -60,6 +60,19 @@
     return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
 
+  // The risk tier the call was gated at (Sprint AD Phase 4), in plain words.
+  var RISK = {
+    write_own: { label: 'Changes your data', color: '#8c491a', bg: '#f5ead8', tip: 'Changes your own FinChat data (you asked to be asked).' },
+    external: { label: 'Acts outside FinChat', color: '#9a3412', bg: '#ffedd5', tip: 'Does something outside FinChat, such as calling another service.' },
+    money: { label: 'Moves money', color: '#fff', bg: '#b0472e', tip: 'Moves money. This approval covers this one call only.' },
+    host: { label: 'Runs on the server', color: '#fff', bg: '#3a2e23', tip: 'Runs a command on the server itself. Admins only.' }
+  };
+  function riskBadge(tier) {
+    var r = RISK[tier];
+    if (!r) return '';
+    return ' <span title="' + esc(r.tip) + '" style="display:inline-block; margin-left:6px; padding:1px 8px; border-radius:999px; font-size:11px; font-weight:700; vertical-align:1px; color:' + r.color + '; background:' + r.bg + ';">' + esc(r.label) + '</span>';
+  }
+
   function card() {
     var el = document.getElementById('missionsCard');
     if (el) return el;
@@ -87,7 +100,7 @@
           var info = x.waiting_info || {};
           return '<div style="display:flex; align-items:center; gap:10px; padding:8px 0; border-top:1px solid #eadfc0;">' +
             '<div style="flex:1; min-width:0;">' +
-              '<div style="font-size:13px; font-weight:700; color:#3a2e23;">' + esc(x.assigned_agent || 'agent') + ' → tool "' + esc(info.pendingTool || '?') + '"</div>' +
+              '<div style="font-size:13px; font-weight:700; color:#3a2e23;">' + esc(x.assigned_agent || 'agent') + ' → tool "' + esc(info.pendingTool || '?') + '"' + riskBadge(info.pendingRisk) + '</div>' +
               '<div style="font-size:12px; color:#8c7a6b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + esc(x.goal) + '</div>' +
             '</div>' +
             '<button data-approve="' + esc(x.execution_id) + '" style="padding:7px 14px; border-radius:999px; border:none; background:#16a34a; color:#fff; font-weight:700; font-size:12px; cursor:pointer;">Approve</button>' +

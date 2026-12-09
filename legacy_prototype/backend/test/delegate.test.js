@@ -74,6 +74,28 @@ test.describe('delegation in the loop', () => {
     assert.ok(parent.tokens_used >= child.tokens_used + 100, "the child's tokens are charged to the parent");
   });
 
+  test("the child's live pulses are tagged with the parent run, and the parent's are not", async () => {
+    const { eventBus } = require('../services/cognitive/EventBus');
+    const pulses = [];
+    const listen = (p) => pulses.push(p);
+    eventBus.on('brain:pulse', listen);
+    try {
+      await harness.runTask({ goal: 'delegate to nova using paper', fixtures }, 'plato');
+    } finally { eventBus.off('brain:pulse', listen); }
+    const starts = pulses.filter(p => p.type === 'start');
+    const parentStart = starts.find(p => !p.parentExecutionId);
+    const childStart = starts.find(p => p.parentExecutionId);
+    assert.ok(parentStart && childStart, 'one start for each run');
+    assert.equal(childStart.parentExecutionId, parentStart.executionId);
+    assert.equal(childStart.delegateAgent, 'nova');
+    const childTool = pulses.find(p => p.type === 'tool_end' && p.tool === 'paper');
+    assert.equal(childTool.parentExecutionId, parentStart.executionId, "the child's stop is tagged");
+    const parentTool = pulses.find(p => p.type === 'tool_end' && p.tool === 'delegate');
+    assert.equal(parentTool.parentExecutionId, undefined);
+    const after = pulses.filter(p => p.executionId === childStart.executionId && p.type === 'done');
+    assert.equal(after.length, 1);
+  });
+
   test('the child cannot use a tool its parent does not hold', async () => {
     const out = await harness.runTask({ goal: 'delegate to nova using paper', fixtures }, 'boss');
     const paper = out.toolCalls.find(c => c.tool === 'paper');

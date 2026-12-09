@@ -75,6 +75,39 @@ test.describe('names and URLs', () => {
     assert.throws(() => client.assertUrlAllowed('http://mcp.example.com/mcp', { production: false }));
   });
 
+  test('private, loopback, link-local and mapped addresses are recognised', () => {
+    for (const ip of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '172.20.0.1', '192.168.0.1', '100.64.0.1', '0.0.0.0',
+      '224.0.0.1', '::1', '::', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1', '::ffff:169.254.169.254', 'not-an-ip']) {
+      assert.equal(client.isPrivateAddress(ip), true, ip);
+    }
+    for (const ip of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '2606:4700:4700::1111']) assert.equal(client.isPrivateAddress(ip), false, ip);
+    assert.throws(() => client.assertUrlAllowed('https://[::ffff:127.0.0.1]/mcp', { production: true }));
+    assert.throws(() => client.assertUrlAllowed('https://2130706433/mcp', { production: true }), undefined, 'decimal 127.0.0.1');
+  });
+
+  test('DNS rebinding: the address is checked at connect time, not when the URL is saved', async () => {
+    const dns = require('node:dns');
+    const real = dns.lookup;
+    let answer = '93.184.216.34';
+    dns.lookup = (host, opts, cb) => cb(null, [{ address: answer, family: 4 }]);
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      assert.ok(client.assertUrlAllowed('https://rebind.example.com/mcp'), 'the name looks public when saved');
+      const viaLookup = (host) => new Promise((resolve) => client.guardedLookup(host, {}, (err, addr) => resolve(err || addr)));
+      assert.equal(await viaLookup('rebind.example.com'), '93.184.216.34');
+      answer = '169.254.169.254';
+      const err = await viaLookup('rebind.example.com');
+      assert.equal(err.code, 'EMCPPRIVATE');
+      answer = '127.0.0.1';
+      await assert.rejects(client.guardedFetch(`http://rebind.example.com:${httpServer.address().port}/mcp`, { method: 'POST', body: '{}' }),
+        (e) => e.code === 'EMCPPRIVATE', 'the request never reaches the local server');
+    } finally {
+      dns.lookup = real;
+      process.env.NODE_ENV = prev;
+    }
+  });
+
   test("a server's description cannot smuggle tags or run on forever", () => {
     const meta = getToolMeta('mcp__testsrv__evil');
     assert.ok(meta.description.startsWith('[External service "testsrv"'));

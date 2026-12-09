@@ -1535,7 +1535,7 @@
   function newLiveTrace(p) {
     var a = p.agent || {};
     return {
-      executionId: p.executionId, question: p.question || '', live: true,
+      executionId: p.executionId, question: p.question || '', live: true, startTs: p.ts || Date.now(),
       agent: { id: a.id, name: a.name || cap2(a.id || 'agent'), role: a.role || '', fuel: 0, fuelCap: a.fuelCap || 15 },
       districts: [], buildings: [], waypoints: [], fog: [], sources: []
     };
@@ -1638,8 +1638,37 @@
     }, 600);
   }
 
+  // A delegated child run (Plato's `delegate` tool) streams with
+  // parentExecutionId set. Its stops go on the parent's route, labelled with the
+  // agent that made them; its own start/done never take over the view, and its
+  // token totals are not the parent's (the parent's step pulses carry those).
+  function onChildPulse(p) {
+    var tr = null, redraw = null;
+    if (live && p.parentExecutionId === watchingId) { tr = live; redraw = pushLive; }
+    else if (race && race.traces[p.parentExecutionId]) { tr = race.traces[p.parentExecutionId]; redraw = function () { pushRace(); }; }
+    if (!tr || !tr.live) return;
+    var who = cap2(p.delegateAgent || (p.agent && p.agent.id) || 'agent');
+    var at = Math.max(0, (p.ts || Date.now()) - (tr.startTs || Date.now()));
+    var wps = tr.waypoints, here = wps.length ? wps[wps.length - 1].buildingId : null;
+    if (p.type === 'start') {
+      wps.push({ buildingId: here, reason: 'Handed to ' + who + ': ' + (p.question || 'a sub-task'), atMs: at, phase: 'delegate' });
+      redraw(); return;
+    }
+    if (p.type === 'tool_start') { ensureBuilding(tr, p.building); return; }
+    if (p.type === 'tool_end') {
+      var why = p.error ? null : who + ' (delegated): ' + (p.why || fmtInput(p.input) || ('used ' + (p.building ? p.building.label : p.tool)));
+      accumulate(tr, { type: 'tool_end', building: p.building, tool: p.tool, input: p.input, error: p.error ? who + ': ' + p.error : null, why: why, atMs: at });
+      redraw(); return;
+    }
+    if (p.type === 'done' || p.type === 'error') {
+      wps.push({ buildingId: here, reason: who + (p.type === 'error' ? ' failed: ' + (p.message || 'error') : ' finished (' + (p.completionReason || 'natural') + ')'), atMs: at, phase: 'delegate', offRoad: p.type === 'error' });
+      redraw();
+    }
+  }
+
   function onPulse(p) {
     if (!p || !p.type) return;
+    if (p.parentExecutionId) { onChildPulse(p); return; }
     if (p.type === 'start' && p.raceId) { onRacePulse(p); return; }
     if (race && race.traces[p.executionId]) { onRacePulse(p); return; }
     if (p.type === 'start') {

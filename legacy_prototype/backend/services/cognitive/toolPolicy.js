@@ -32,6 +32,15 @@ const DEFAULT_POLICY = Object.freeze({
 });
 const UNKNOWN_RISK = 'external';
 
+// How an approval card and notification name each tier, in plain words.
+const RISK_DESCRIPTIONS = Object.freeze({
+  read: 'looks something up',
+  write_own: 'changes your own FinChat data',
+  external: 'acts outside FinChat',
+  money: 'moves money',
+  host: 'runs on the server itself'
+});
+
 // What a user's own setting is read as when it cannot be read. "Ask" for their
 // own data rather than "run": the person may have asked to be asked.
 const UNREADABLE_POLICY = Object.freeze({ write_own: 'ask' });
@@ -148,6 +157,7 @@ function consumeApproval(approvedTools, toolName) {
 }
 
 module.exports = {
+  RISK_DESCRIPTIONS,
   RISK_TIERS, DEFAULT_POLICY, UNKNOWN_RISK, MONEY_DAILY_LIMIT,
   riskOf, cleanPolicy, decisionFor, decide,
   loadUserPolicy, saveUserPolicy, moneyAllowanceLeft, consumeApproval

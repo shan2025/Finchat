@@ -75,7 +75,7 @@ test.describe('park, approve, resume — one execution', () => {
   test.after(() => { for (const f of stubbed) delete require.cache[f]; delete require.cache[CORE]; });
 
   class ApprovalRequiredError extends Error {
-    constructor(tool, input) { super(`Tool "${tool}" requires human approval before it can run.`); this.name = 'ApprovalRequiredError'; this.toolName = tool; this.toolInput = input; }
+    constructor(tool, input, risk = null) { super(`Tool "${tool}" requires human approval before it can run.`); this.name = 'ApprovalRequiredError'; this.toolName = tool; this.toolInput = input; this.risk = risk; }
   }
 
   function buildWorld({ script, parkedAgoMs = 0 }) {
@@ -116,7 +116,7 @@ test.describe('park, approve, resume — one execution', () => {
       ApprovalRequiredError,
       async executeTool(args) {
         toolCalls.push({ tool: args.toolName, input: args.input, approved: (args.approvedTools || []).includes(args.toolName) });
-        if (args.toolName === 'gmail' && !(args.approvedTools || []).includes('gmail')) throw new ApprovalRequiredError('gmail', args.input);
+        if (args.toolName === 'gmail' && !(args.approvedTools || []).includes('gmail')) throw new ApprovalRequiredError('gmail', args.input, 'external');
         return { output: { ran: args.toolName }, cached: false, durationMs: 1, callId: 'tc' };
       }
     });
@@ -150,6 +150,10 @@ test.describe('park, approve, resume — one execution', () => {
     assert.match(row.metrics.pendingCall.callId, /^call_s\d+$/, 'the gated call got a permanent id before parking');
     assert.ok(row.metrics.parkedAt > 0);
     assert.ok(w.transcript.some(r => r.role === 'tool' && r.tool_name === 'gmail'), 'the gated call is in the transcript');
+    // The card and the notification say what kind of action it is.
+    assert.equal(parked.awaitingApproval.risk, 'external');
+    assert.equal(w.logs.find(l => l.phase === 'waiting').content.pendingRisk, 'external');
+    assert.match(parked.response, /acts outside FinChat \(external\)/);
   });
 
   test('approval continues the SAME execution: nothing redone, the approved call takes its place', async () => {

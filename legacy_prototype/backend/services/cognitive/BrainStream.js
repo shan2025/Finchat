@@ -10,13 +10,33 @@ const { toolLocation, entityLocation, agentMeta } = require('./ExecutionTrace');
 
 // Every pulse must carry userId — realtime.js drops ownerless events, so a
 // pulse without it would reach nobody. We skip rather than emit a noisy drop.
+//
+// A delegated child's pulses carry `parentExecutionId` and `delegateAgent`, so
+// a viewer watching the parent folds them into the parent's route instead of
+// switching to the child (or dropping them).
+const children = new Map(); // child executionId -> { parentExecutionId, delegateAgent, at }
+
+function linkChild(childExecutionId, parentExecutionId, delegateAgent) {
+  if (!childExecutionId || !parentExecutionId) return;
+  if (children.size > 1000) { // a run that never finished must not leak forever
+    const cutoff = Date.now() - 3600 * 1000;
+    for (const [id, c] of children) if (c.at < cutoff) children.delete(id);
+  }
+  children.set(childExecutionId, { parentExecutionId, delegateAgent: delegateAgent || null, at: Date.now() });
+}
+function unlinkChild(childExecutionId) { children.delete(childExecutionId); }
+
 function pulse(type, data) {
   if (!data || !data.userId || !data.executionId) return;
-  try { eventBus.emit('brain:pulse', { type, ts: Date.now(), ...data }); }
+  const link = children.get(data.executionId);
+  const extra = link ? { parentExecutionId: link.parentExecutionId, delegateAgent: link.delegateAgent } : null;
+  try { eventBus.emit('brain:pulse', { type, ts: Date.now(), ...data, ...(extra || {}) }); }
   catch (_) { /* telemetry must never break a run */ }
 }
 
 module.exports = {
+  linkChild,
+  unlinkChild,
   // Run opened: the routed agent leaves the Question Hub.
   start: ({ executionId, userId, question, agentId, fuelCap, createdAt, raceId }) => {
     const m = agentMeta(agentId);
@@ -51,9 +71,13 @@ module.exports = {
   verified: ({ executionId, userId, summary }) =>
     pulse('verified', { executionId, userId, summary: summary || null }),
   // Run finished — the answer is ready; the client then loads the full trace.
-  done: ({ executionId, userId, completionReason, tokensUsed, atMs }) =>
-    pulse('done', { executionId, userId, completionReason, tokensUsed, fuel: (tokensUsed || 0) / 1000, atMs }),
+  done: ({ executionId, userId, completionReason, tokensUsed, atMs }) => {
+    pulse('done', { executionId, userId, completionReason, tokensUsed, fuel: (tokensUsed || 0) / 1000, atMs });
+    unlinkChild(executionId);
+  },
   // Fatal error mid-run.
-  error: ({ executionId, userId, message, atMs }) =>
-    pulse('error', { executionId, userId, message, atMs })
+  error: ({ executionId, userId, message, atMs }) => {
+    pulse('error', { executionId, userId, message, atMs });
+    unlinkChild(executionId);
+  }
 };

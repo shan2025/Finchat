@@ -339,6 +339,9 @@ async function _runWithinStallClock({
   // Agent Map can lay the route out on one timeline without parsing timestamps.
   const t0 = Date.now();
   let liveTokens = 0; // last-known cumulative token spend, carried onto tool pulses
+  // A delegated child's pulses are tagged with the parent run, so the Agent Map
+  // keeps following the parent and draws the child's stops on its route.
+  if (parent && parent.executionId) brainStream.linkChild(execId, parent.executionId, agentName);
   brainStream.start({
     executionId: execId, userId, question: goal, agentId: agentName, raceId,
     fuelCap: Math.round((Number(execution.max_tokens) || 15000) / 1000), createdAt: execution.created_at
@@ -1002,7 +1005,7 @@ async function _runWithinStallClock({
               source: 'plan', why: step.description || null, logExtra: { planStep: step.step }
             });
             if (ran.thrown && ran.thrown.name === 'ApprovalRequiredError' && !parent) {
-              pendingApproval = { tool: ran.thrown.toolName, input: ran.thrown.toolInput, planStep: step.step };
+              pendingApproval = { tool: ran.thrown.toolName, input: ran.thrown.toolInput, risk: ran.thrown.risk || null, planStep: step.step };
             }
             accumulatedToolResults.push({ tool: step.tool, input: step.input, result: ran.output, turn: stepsTurn });
             // Only a step that produced a result can be referenced by a later step.
@@ -1076,7 +1079,7 @@ async function _runWithinStallClock({
             if (ran.thrown) {
               console.warn(`⚠️ CognitiveCore: Tool "${call.tool}" failed: ${ran.thrown.message}`);
               if (ran.thrown.name === 'ApprovalRequiredError' && !pendingApproval && !parent) {
-                pendingApproval = { tool: ran.thrown.toolName, input: ran.thrown.toolInput };
+                pendingApproval = { tool: ran.thrown.toolName, input: ran.thrown.toolInput, risk: ran.thrown.risk || null };
               }
             }
             answered.set(call.idx, { tool: call.tool, input: call.input, callId: call.id, turn, result: ran.output });
@@ -1112,27 +1115,32 @@ async function _runWithinStallClock({
       await logPhase(execId, 'waiting', stepNumber, {
         reason: 'human_approval',
         pendingTool: pendingApproval.tool,
-        pendingInput: pendingApproval.input
+        pendingInput: pendingApproval.input,
+        pendingRisk: pendingApproval.risk
       }, new Date());
+      const { RISK_DESCRIPTIONS } = require('./toolPolicy');
+      const riskWords = pendingApproval.risk && RISK_DESCRIPTIONS[pendingApproval.risk]
+        ? ` — it ${RISK_DESCRIPTIONS[pendingApproval.risk]} (${pendingApproval.risk.replace('_', ' ')})`
+        : '';
       try {
         const { createNotification } = require('../notifications');
         await createNotification({
           userId,
           type: 'approval',
           title: `✋ ${agentName} needs your approval`,
-          content: `${agentName} wants to run "${pendingApproval.tool}" for: "${String(goal).slice(0, 120)}". Approve or reject it on the Operations page. [execution:${execId}]`
+          content: `${agentName} wants to run "${pendingApproval.tool}"${riskWords}, for: "${String(goal).slice(0, 120)}". Approve or reject it on the Operations page. [execution:${execId}]`
         });
       } catch (notifErr) {
         console.warn(`⚠️ Could not create approval notification: ${notifErr.message}`);
       }
-      const waitingResponse = `I've prepared an action that needs your approval before I proceed: tool "${pendingApproval.tool}". Approve or reject it from your notifications / the Operations page, and I'll continue.`;
+      const waitingResponse = `I've prepared an action that needs your approval before I proceed: tool "${pendingApproval.tool}"${riskWords}. Approve or reject it from your notifications / the Operations page, and I'll continue.`;
       const parked = await require('./ExecutionManager').getExecution(execId);
       return finish({
         executionId: execId,
         response: waitingResponse,
         execution: parked,
         logs,
-        awaitingApproval: { tool: pendingApproval.tool, executionId: execId },
+        awaitingApproval: { tool: pendingApproval.tool, risk: pendingApproval.risk, executionId: execId },
         responseReadyAt: new Date().toISOString()
       }, 'waiting', parked);
     }
