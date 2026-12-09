@@ -16,6 +16,7 @@ const { runWithStallClock, stalledMs, recordStall } = require('./StallClock');
 const { createExecution, updateState, completeExecution, failExecution, checkBudget, incrementUsage, evaluateBudget } = require('./ExecutionManager');
 const { STATES, WAIT_REASONS } = require('./StateMachine');
 const brainStream = require('./BrainStream');
+const hooks = require('./hooks');
 const RaceState = require('./RaceState');
 const { getRouteStatsCached, scoreLegs, districtOf } = require('./RouteStats');
 const { getLearnedWeights } = require('./RouteOptimizer');
@@ -409,6 +410,65 @@ async function _runWithinStallClock({
     // had already gathered, rebuilt from its transcript.
     const accumulatedToolResults = resume ? [...resume.entries] : [];
 
+    // ── Tool calls go through the hooks (Sprint AD, Phase 5; hooks.js) ──
+    // gateCall runs the beforeTool chain: it may refuse a call or rewrite its
+    // input. runAdmitted runs an admitted call through ToolManager and reports
+    // it to afterTool (BrainStream pulse, execution log). A turn gates every
+    // call first and then runs the admitted ones in parallel, so the two are
+    // separate.
+    const hookCtx = (extra = {}) => ({
+      executionId: execId, userId, agentName, goal, stepNumber,
+      startedAtMs: t0, tokensUsed: () => liveTokens, logPhase, ...extra
+    });
+    const gateCall = async (call, extra) => {
+      const ctx = hookCtx(extra);
+      const gate = await hooks.beforeTool({ tool: call.tool, input: call.input }, ctx);
+      if (gate.deny) {
+        await logPhase(execId, 'using_tool', stepNumber, { tool: call.tool, input: call.input, error: gate.code, ...(ctx.logExtra || {}) }, new Date());
+      }
+      return { ...gate, ctx };
+    };
+    const runAdmitted = async (call, ctx, { validate = false } = {}) => {
+      const startedAt = new Date();
+      let out = null;
+      let thrown = null;
+      try {
+        out = await executeTool({
+          executionId: execId,
+          agentId: execution.assigned_agent || 'system',
+          toolName: call.tool,
+          input: call.input,
+          allowWeb,
+          approvedTools,
+          context: toolContext,
+          validate
+        });
+        await incrementUsage(execId, { toolCalls: 1 });
+      } catch (err) {
+        thrown = err;
+      }
+      const outcome = thrown
+        ? { thrown: true, error: thrown.message, startedAt }
+        : {
+            output: out.output, error: out.output && out.output.error, cached: out.cached,
+            durationMs: out.durationMs, callId: out.callId, startedAt
+          };
+      await hooks.afterTool(call, outcome, ctx);
+      return { output: thrown ? { error: thrown.message } : out.output, thrown };
+    };
+    // Every way run() hands a response back (completed, parked for approval,
+    // waiting) passes onComplete, whose fields join the result. Core fields win.
+    const finish = async (out, outcome, executionRow) => {
+      const extra = await hooks.onComplete(executionRow, hookCtx({ outcome, response: out.response, completionReason }));
+      return { ...extra, ...out };
+    };
+    // One call, start to finish: plan steps and the approved call.
+    const runToolCall = async (call, extra) => {
+      const gate = await gateCall(call, extra);
+      if (gate.deny) return { output: { error: gate.reason }, denied: true };
+      return runAdmitted(gate.call, gate.ctx);
+    };
+
     // Write-reserve state. `forceSynthesis` is set when research stopped early
     // (mid-plan budget breach) and the run still owes the user a report;
     // `synthesisDone` makes that funded pass strictly one-shot, so the reserve
@@ -432,21 +492,9 @@ async function _runWithinStallClock({
     // so the next prompt reads as if it had simply run.
     if (resume && resume.pendingCall && approvedTools.includes(resume.pendingCall.tool)) {
       const pc = resume.pendingCall;
-      const toolStart = new Date();
-      let output;
-      brainStream.toolStart({ executionId: execId, userId, tool: pc.tool, input: pc.input, why: 'Approved by the user', atMs: Date.now() - t0 });
-      try {
-        const out = await executeTool({
-          executionId: execId, agentId: execution.assigned_agent || 'system',
-          toolName: pc.tool, input: pc.input, allowWeb, approvedTools, context: toolContext
-        });
-        await incrementUsage(execId, { toolCalls: 1 });
-        output = out.output;
-      } catch (err) {
-        output = { error: err.message };
-      }
-      brainStream.toolEnd({ executionId: execId, userId, tool: pc.tool, input: pc.input, why: 'Approved by the user', error: output && output.error, atMs: Date.now() - t0, tokensUsed: liveTokens });
-      await logPhase(execId, 'using_tool', stepNumber, { tool: pc.tool, input: pc.input, output, approved: true, callId: pc.callId }, toolStart);
+      const { output } = await runToolCall({ tool: pc.tool, input: pc.input }, {
+        source: 'approved', why: 'Approved by the user', logExtra: { approved: true, callId: pc.callId }
+      });
       const entry = accumulatedToolResults.find(e => e.callId === pc.callId);
       if (entry) {
         entry.result = output;
@@ -784,14 +832,14 @@ async function _runWithinStallClock({
         recordTurn();
         await transcript.flush();
         await recordParking({ pendingCall: null });
-        return {
+        return finish({
           executionId: execId,
           status: 'waiting',
           waitReason,
           response: `[WAITING] ${waitMessage}`,
           cleanResponse: waitMessage,
           logs
-        };
+        }, 'waiting', null);
       }
 
       if (result.action.action === 'respond') {
@@ -916,45 +964,16 @@ async function _runWithinStallClock({
 
             // Execute the tool from the plan
             await updateState(execId, STATES.WAITING, { waitReason: WAIT_REASONS.TOOL_RESPONSE });
-            const toolStart = new Date();
-            brainStream.toolStart({ executionId: execId, userId, tool: step.tool, input: step.input || goal, why: step.description || null, atMs: Date.now() - t0 });
-            try {
-              const toolOut = await executeTool({
-                executionId: execId,
-                agentId: execution.assigned_agent || 'system',
-                toolName: step.tool,
-                input: step.input || goal,
-                allowWeb,
-                approvedTools,
-                context: toolContext
-              });
-              await incrementUsage(execId, { toolCalls: 1 });
-              brainStream.toolEnd({
-                executionId: execId, userId, tool: step.tool, input: step.input || goal, why: step.description || null,
-                error: toolOut.output && toolOut.output.error, durationMs: toolOut.durationMs,
-                atMs: Date.now() - t0, tokensUsed: liveTokens
-              });
-              await logPhase(execId, 'using_tool', stepNumber, {
-                tool: step.tool,
-                input: step.input,
-                output: toolOut.output,
-                cached: toolOut.cached,
-                planStep: step.step
-              }, toolStart);
-              accumulatedToolResults.push({ tool: step.tool, input: step.input, result: toolOut.output, turn: stepsTurn });
-              planStepResults.push({ planStep: step.step, tool: step.tool, input: step.input, result: toolOut.output });
-            } catch (toolErr) {
-              if (toolErr.name === 'ApprovalRequiredError') {
-                pendingApproval = { tool: toolErr.toolName, input: toolErr.toolInput, planStep: step.step };
-              }
-              brainStream.toolEnd({ executionId: execId, userId, tool: step.tool, input: step.input || goal, why: step.description || null, error: toolErr.message, atMs: Date.now() - t0, tokensUsed: liveTokens });
-              await logPhase(execId, 'using_tool', stepNumber, {
-                tool: step.tool,
-                input: step.input,
-                error: toolErr.message,
-                planStep: step.step
-              }, toolStart);
-              accumulatedToolResults.push({ tool: step.tool, input: step.input, result: { error: toolErr.message }, turn: stepsTurn });
+            const ran = await runToolCall({ tool: step.tool, input: step.input || goal }, {
+              source: 'plan', why: step.description || null, logExtra: { planStep: step.step }
+            });
+            if (ran.thrown && ran.thrown.name === 'ApprovalRequiredError') {
+              pendingApproval = { tool: ran.thrown.toolName, input: ran.thrown.toolInput, planStep: step.step };
+            }
+            accumulatedToolResults.push({ tool: step.tool, input: step.input, result: ran.output, turn: stepsTurn });
+            // Only a step that produced a result can be referenced by a later step.
+            if (!ran.thrown && !ran.denied) {
+              planStepResults.push({ planStep: step.step, tool: step.tool, input: step.input, result: ran.output });
             }
             await updateState(execId, STATES.RUNNING);
             if (pendingApproval) break;
@@ -979,11 +998,13 @@ async function _runWithinStallClock({
           : [{ id: null, tool: result.action.tool, input: result.action.input }];
         const turn = stepNumber;
         const why = result.action.thought || null;
-        const normalise = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : JSON.stringify(v || ''));
         let callsLeft = Math.max(0, verdict.details.toolCalls.max - verdict.details.toolCalls.used);
 
         // Every call gets an entry in the results — a native transcript must
-        // answer each tool_call id — but only the admissible ones run.
+        // answer each tool_call id — but only the admissible ones run. The
+        // per-turn cap and the budget are the loop's own limits; everything
+        // else that can refuse a call (the duplicate guard included) is a
+        // beforeTool hook.
         const answered = new Map();
         const runnable = [];
         for (const [idx, call] of calls.entries()) {
@@ -995,68 +1016,36 @@ async function _runWithinStallClock({
             await refuse(`NOT RUN: at most ${MAX_CALLS_PER_TURN} tool calls run per turn. Call it next turn if you still need it.`, 'per_turn_limit');
             continue;
           }
-
-          // Loop guard: chat-tuned models sometimes re-call the same tool over
-          // and over (burning the whole budget on "watchlist" ×5). A repeat call
-          // — of an earlier turn, or of another call in this one — gets a
-          // synthetic nudge instead of a real execution.
-          const earlier = [...accumulatedToolResults, ...runnable].filter(tr => tr.tool === call.tool);
-          const isDuplicate = earlier.some(tr => normalise(tr.input) === normalise(call.input));
-          if (isDuplicate || earlier.length >= 3) {
-            await refuse(`BLOCKED: you already called "${call.tool}" ${earlier.length}× this run — its result is above and will not change. Use it, call a DIFFERENT tool the goal requires, or respond now.`, 'duplicate_call_blocked');
-            continue;
-          }
           if (callsLeft <= 0) {
             await refuse('NOT RUN: the tool-call budget for this answer is spent. Answer from the results you have.', 'tool_budget_spent');
             continue;
           }
+          const gate = await gateCall(call, {
+            source: 'turn', why,
+            priorCalls: [...accumulatedToolResults, ...runnable].map(c => ({ tool: c.tool, input: c.input }))
+          });
+          if (gate.deny) {
+            answered.set(idx, { tool: call.tool, input: call.input, callId: call.id, turn, result: { error: gate.reason } });
+            continue;
+          }
           callsLeft--;
-          runnable.push({ ...call, idx });
+          runnable.push({ ...call, input: gate.call.input, idx, ctx: gate.ctx });
         }
 
         if (runnable.length) {
           await updateState(execId, STATES.WAITING, { waitReason: WAIT_REASONS.TOOL_RESPONSE });
           await Promise.all(runnable.map(async (call) => {
-            const toolStart = new Date();
-            brainStream.toolStart({ executionId: execId, userId, tool: call.tool, input: call.input, why, atMs: Date.now() - t0 });
-            try {
-              const toolOutput = await executeTool({
-                executionId: execId,
-                agentId: execution.assigned_agent || 'system',
-                toolName: call.tool,
-                input: call.input,
-                allowWeb,
-                approvedTools,
-                context: toolContext,
-                // Structured arguments are checked against the tool's
-                // inputSchema; free-text JSON-protocol inputs keep the
-                // tolerance the tools were written with.
-                validate: result.protocol === 'native'
-              });
-              await incrementUsage(execId, { toolCalls: 1 });
-              brainStream.toolEnd({
-                executionId: execId, userId, tool: call.tool, input: call.input, why,
-                error: toolOutput.output && toolOutput.output.error, durationMs: toolOutput.durationMs,
-                atMs: Date.now() - t0, tokensUsed: liveTokens
-              });
-              await logPhase(execId, 'using_tool', stepNumber, {
-                tool: call.tool,
-                input: call.input,
-                output: toolOutput.output,
-                cached: toolOutput.cached,
-                durationMs: toolOutput.durationMs,
-                callId: toolOutput.callId
-              }, toolStart);
-              answered.set(call.idx, { tool: call.tool, input: call.input, callId: call.id, turn, result: toolOutput.output });
-            } catch (toolErr) {
-              console.warn(`⚠️ CognitiveCore: Tool "${call.tool}" failed: ${toolErr.message}`);
-              if (toolErr.name === 'ApprovalRequiredError' && !pendingApproval) {
-                pendingApproval = { tool: toolErr.toolName, input: toolErr.toolInput };
+            // Structured arguments are checked against the tool's inputSchema;
+            // free-text JSON-protocol inputs keep the tolerance the tools were
+            // written with.
+            const ran = await runAdmitted({ tool: call.tool, input: call.input }, call.ctx, { validate: result.protocol === 'native' });
+            if (ran.thrown) {
+              console.warn(`⚠️ CognitiveCore: Tool "${call.tool}" failed: ${ran.thrown.message}`);
+              if (ran.thrown.name === 'ApprovalRequiredError' && !pendingApproval) {
+                pendingApproval = { tool: ran.thrown.toolName, input: ran.thrown.toolInput };
               }
-              brainStream.toolEnd({ executionId: execId, userId, tool: call.tool, input: call.input, why, error: toolErr.message, atMs: Date.now() - t0, tokensUsed: liveTokens });
-              await logPhase(execId, 'using_tool', stepNumber, { tool: call.tool, input: call.input, error: toolErr.message }, toolStart);
-              answered.set(call.idx, { tool: call.tool, input: call.input, callId: call.id, turn, result: { error: toolErr.message } });
             }
+            answered.set(call.idx, { tool: call.tool, input: call.input, callId: call.id, turn, result: ran.output });
           }));
           await updateState(execId, STATES.RUNNING);
         }
@@ -1103,14 +1092,15 @@ async function _runWithinStallClock({
         console.warn(`⚠️ Could not create approval notification: ${notifErr.message}`);
       }
       const waitingResponse = `I've prepared an action that needs your approval before I proceed: tool "${pendingApproval.tool}". Approve or reject it from your notifications / the Operations page, and I'll continue.`;
-      return {
+      const parked = await require('./ExecutionManager').getExecution(execId);
+      return finish({
         executionId: execId,
         response: waitingResponse,
-        execution: await require('./ExecutionManager').getExecution(execId),
+        execution: parked,
         logs,
         awaitingApproval: { tool: pendingApproval.tool, executionId: execId },
         responseReadyAt: new Date().toISOString()
-      };
+      }, 'waiting', parked);
     }
 
     // 4. Complete execution
@@ -1118,6 +1108,10 @@ async function _runWithinStallClock({
       finalResponse = 'The reasoning loop ended without producing a response.';
       completionReason = 'error';
     }
+
+    // A beforeRespond hook may filter the answer; it is what the transcript,
+    // the execution row and the caller all receive.
+    finalResponse = await hooks.beforeRespond(finalResponse, hookCtx({ completionReason }));
 
     // The final turn's results (if any) and the answer close the transcript.
     const answerMeta = lastTurnMeta || {};
@@ -1169,7 +1163,7 @@ async function _runWithinStallClock({
       console.warn(`⚠️ ReflectionEngine (fire-and-forget) error: ${err.message}`)
     );
 
-    return {
+    return finish({
       executionId: execId,
       response: finalResponse,
       execution: completed,
@@ -1187,7 +1181,7 @@ async function _runWithinStallClock({
         recipes: traceRecipes,
         agent: agentName
       }
-    };
+    }, 'completed', completed);
 
   } catch (err) {
     console.error(`❌ CognitiveCore.run() error for ${execId}:`, err.message);

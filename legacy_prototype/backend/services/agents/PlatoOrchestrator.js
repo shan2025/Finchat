@@ -15,7 +15,8 @@ async function getAgentInstance(agentId) {
 
 /**
  * Route a goal to the best agent and execute it through their scoped Cognitive Core.
- * Wrapped in SentinelAgent execution middleware for pre-check (fraud/budget) and post-log (audit/blockchain).
+ * Wrapped in SentinelAgent execution middleware for pre-check (fraud/budget). The post-log (audit/blockchain)
+ * is the `sentinel-audit` hook inside CognitiveCore.
  * Supports Path 1 (Plato routing based on capabilities) and Path 2 (Direct addressing).
  *
  * @param {object} options
@@ -118,9 +119,11 @@ async function route({ goal, userId = 'system', conversationId = null, conversat
     isDirect
   };
 
-  // 2. Sentinel Middleware Post-Log (Cryptographic tracing, Audit logs, and Blockchain prep)
-  const finalResult = await SentinelAgent.postLog(enrichedResult, { userId, goal });
-  return finalResult;
+  // 2. Sentinel's post-log (trace hash, audit_logs row) now runs inside the
+  // loop as the built-in `sentinel-audit` onComplete hook (services/cognitive/
+  // hooks.js), so every run is audited, not only routed ones. Its hash arrives
+  // on rawResult.auditTraceHash.
+  return enrichedResult;
 }
 
 module.exports = {
