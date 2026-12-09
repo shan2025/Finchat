@@ -1,6 +1,6 @@
 # Sprint AD — Harness-grade agent runtime
 
-**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction). Phase 3 built (approved runs continue the same execution). Both need migration 066 on production. Phase 4 built (permissions fail closed, risk tiers); needs migrations 067 and 068 on production, applied together with the code. Phase 5 built (hooks, `delegate`, authored skills, MCP client); needs migrations 069–071 on production, with the code. Phases 6–7 planned
+**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction). Phase 3 built (approved runs continue the same execution). Both need migration 066 on production. Phase 4 built (permissions fail closed, risk tiers); needs migrations 067 and 068 on production, applied together with the code. Phase 5 built (hooks, `delegate`, authored skills, MCP client, personal MCP servers); needs migrations 069–072 on production, with the code. Phase 6 built except the eval re-run (needs provider keys). Phase 7 not started
 **Written:** 2026-11-27, against `d7876b8`
 
 ---
@@ -473,8 +473,7 @@ From now on:
   `tool_permissions` insert** in the same migration.
 
 Not done:
-- **Approval cards don't show the tier.** `ApprovalRequiredError` carries
-  `risk`, but the notification text and card are unchanged.
+- ~~Approval cards don't show the tier.~~ Done in the Phase 5 follow-ups.
 - **A scheduled mission that hits an "ask" parks** until someone approves it,
   as host tools always did. With `write_own` set to ask, a mission that edits a
   board waits.
@@ -585,17 +584,47 @@ These complement the learned `SkillRecipes`; they don't replace them.
   grants, approval, the WEB toggle, schema validation and server errors
   through `ToolManager`. 1084 backend tests pass.
 
+**Follow-ups (2026-12-09).**
+- **Connect-time address check.** Every MCP connection goes through a fetch
+  whose DNS lookup refuses private, loopback, link-local, CGNAT, multicast and
+  IPv4-mapped addresses. The address checked is the one connected to, so a name
+  that rebinds after it was saved is refused. In development loopback is
+  allowed; private ranges never are.
+- **Risk tier on approvals.** A parked run records the call's tier
+  (`pendingRisk`). The notification, the chat reply and the approval card name
+  it in plain words ("acts outside FinChat", "moves money").
+- **Delegated runs on the parent's map.** A child's live pulses carry
+  `parentExecutionId`, and the Agent Map draws the child's stops on the
+  parent's route. Before this, the child's start pulse took over the live view
+  and the parent's later pulses were dropped. The saved trace places the
+  child's tool stops where the parent's `delegate` call was.
+- **Personal MCP servers.** Migration 072 (`user_mcp_servers`). Off unless
+  the operator sets `MCP_USER_SERVERS_ENABLED=true`; at most
+  `MCP_USER_SERVERS_MAX` (5) per user.
+  - Tools are named `mcp__u_<label>__<tool>`. Operator ids cannot contain
+    `_`, so the two never collide.
+  - A personal server's tools exist only in its owner's runs. The run carries
+    its user (`AsyncLocalStorage`, set in `CognitiveCore.run`), so prompt
+    builders see only that user's servers.
+  - `ToolManager` passes the caller's `userId`. It allows a personal tool only
+    for its owner and the agents the owner ticked. `tool_permissions` plays no
+    part.
+  - Trust is always `web`. The tier is `external` (asks every time) or
+    `read`.
+  - Rate limits are per owner. Connections are cached per owner and server.
+  - API: `/api/mcp/servers`.
+- **Settings → MCP servers.** Users manage their own servers there; admins
+  also manage the shared ones (trust, tier, allow-list, rate limit). Tokens are
+  write-only.
+
 Not done:
-- **No admin screen for MCP servers.** The API exists; the settings UI doesn't.
-- **No per-user servers.** Operator only, as planned.
+- **Personal servers use a pasted token,** not OAuth. A server that only
+  offers OAuth can't be added yet.
 - **Every MCP call asks for approval** at the default `external` tier. An
-  operator who trusts a read-only server sets `risk: "read"`.
-- **DNS rebinding isn't handled.** The private-address check reads the URL's
-  hostname, not the address it resolves to at call time.
-- **`delegate` children don't stream** into the parent's BrainStream view.
-  They show up as their own execution.
-- **No eval re-run** (no provider keys here). Migrations 069–071 were applied,
-  rolled back and re-applied on a local Postgres only.
+  operator who trusts a read-only server, or a user for their own, sets
+  `read`.
+- Migrations 069–072 were applied, rolled back and re-applied on a local
+  Postgres only.
 
 ### Phase 6 — Ship and measure
 
@@ -603,6 +632,42 @@ Not done:
   pass rate, tokens per task, turns, share of runs ending `budget_exceeded`.
 - Add `protocol` (`native` / `json_action`) and `compactions` to
   `executions.metrics`, so the Agent Map and Knowledge Center can show them.
+
+**Built (2026-12-09), except the re-run.**
+- **Metrics on every run.** `executions.metrics.protocol` is
+  `{ native, json, nativeOffered }` (turns on each protocol; whether native
+  was offered at all). `compactions` is a count. A delegated run also records
+  `delegatedBy`. JSON-only runs are recorded too: they are what the native
+  numbers are compared against.
+- **Agent Map.** A finished run's panel says how it called its tools (native,
+  JSON, or native with N fallbacks) and how often its context was compacted.
+- **Knowledge Center → Agent runtime.** `GET /api/knowledge/runtime/stats`
+  shows the user's own runs over 7 days next to the eval baseline:
+  - how runs end (answer, budget, error) and median tokens and turns;
+  - native-turn share and the share of native-offered runs that fell back;
+  - the compacted-run share, delegated sub-runs, MCP calls and runs waiting
+    for approval.
+- **`evals/compare.js`** (`npm run eval:compare -- <report>`) compares a
+  report with `baseline.json`:
+  - pass rate, median tokens, turns and tool calls, and the budget_exceeded
+    and error shares;
+  - native-turn and compacted-run shares where recorded;
+  - per agent, plus the tasks that broke, got fixed, appeared or
+    disappeared.
+  - `--max-drop` fails CI on a pass-rate drop.
+  - `evals/run.js` prints this comparison after every run, and report
+    summaries now carry the new measures.
+
+Not done:
+- **The eval re-run itself.** This container has no provider keys, so no
+  inference ran. To do it:
+  `npm run eval -- --out evals/results/phase6.json`, and again with
+  `--native`. Each prints the comparison.
+- **The baseline is 45/48 under today's checks**, not the 46/48 recorded.
+  Re-scoring it offline (`--rescore`, no inference) fails `feynman-exact-figure`
+  on the `finished` check, which was added after the baseline was recorded: the
+  saved answer ends on a section heading. Re-score `baseline.json` before
+  comparing, so both sides are judged by the same checks.
 
 ### Phase 7 — Package as a library (optional; decide after Phase 6)
 

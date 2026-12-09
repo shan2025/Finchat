@@ -1165,18 +1165,19 @@ async function _runWithinStallClock({
     transcript.answer(finalResponse, answerMeta);
     await transcript.flush();
 
-    // Which protocol each turn actually ran on — the measure of how often a
-    // native turn had to fall back (Sprint AD, Phase 6) — and how often the
-    // context had to be compacted. Best-effort, like the routing stamp above.
-    if (nativeOn || compactions > 0) {
-      query(
-        `UPDATE executions SET metrics = COALESCE(metrics, '{}'::jsonb) || $1::jsonb WHERE execution_id = $2`,
-        [JSON.stringify({
-          ...(nativeOn ? { protocol: { native: nativeTurns, json: jsonTurns } } : {}),
-          ...(compactions > 0 ? { compactions } : {})
-        }), execId]
-      ).catch(() => { /* telemetry must not fail the run */ });
-    }
+    // Which protocol each turn actually ran on and how often the context was
+    // compacted (Sprint AD, Phase 6). Recorded on every run, JSON-only ones
+    // included: they are the comparison the native numbers are read against.
+    // `nativeOffered` tells a JSON turn that fell back from one that never had
+    // the choice. Best-effort, like the routing stamp above.
+    query(
+      `UPDATE executions SET metrics = COALESCE(metrics, '{}'::jsonb) || $1::jsonb WHERE execution_id = $2`,
+      [JSON.stringify({
+        protocol: { native: nativeTurns, json: jsonTurns, nativeOffered: Boolean(nativeOn) },
+        compactions,
+        ...(parent && parent.executionId ? { delegatedBy: parent.agentId || null } : {})
+      }), execId]
+    ).catch(() => { /* telemetry must not fail the run */ });
 
     const completed = await completeExecution(execId, {
       result: finalResponse,

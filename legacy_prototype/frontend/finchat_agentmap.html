@@ -423,6 +423,7 @@
       hubTokens: hubTokens, answerTokens: answerTokens, stepTokens: stepTokens,
       promptTokens: a.promptTokens || 0, completionTokens: a.completionTokens || 0,
       turns: a.iterations || 0, toolCalls: a.toolCalls || 0,
+      protocol: a.protocol || null, compactions: a.compactions == null ? null : a.compactions,
       before: tr.before || null, comparison: tr.comparison || null,
       agent: { id: id, name: a.name || cap2(id), role: a.role || AGENT_ROLES[id] || '' },
       legs: legs,
@@ -1327,6 +1328,18 @@
         ? ' Most of it was reading: every turn re-reads the question plus everything gathered so far, so each extra turn costs more than the one before.'
         : '';
       out.push('<div style="margin-top:10px;">' + esc(line) + '<span style="' + muted + '">' + esc(why) + '</span></div>');
+    }
+
+    // 2b. How it talked to its tools (Sprint AD, Phase 6): native tool calls,
+    // the JSON protocol, or native falling back; and whether the context had
+    // to be compacted to fit.
+    if (!L.live && (L.protocol || L.compactions)) {
+      var pr = L.protocol || {}, nat = pr.native || 0, js = pr.json || 0, bits = [];
+      if (nat && js) bits.push(nat + ' native turn' + (nat === 1 ? '' : 's') + ', ' + js + ' fell back to JSON');
+      else if (nat) bits.push('native tool calling');
+      else if (js) bits.push(pr.nativeOffered ? 'JSON protocol (native was offered and not used)' : 'JSON protocol');
+      if (L.compactions) bits.push('context compacted ' + L.compactions + ' time' + (L.compactions === 1 ? '' : 's'));
+      if (bits.length) out.push('<div style="' + muted + ' margin-top:6px;">' + esc(bits.join(' · ')) + '</div>');
     }
 
     // 3. Against its own habit and against the others.

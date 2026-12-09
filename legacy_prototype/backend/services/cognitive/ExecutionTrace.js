@@ -340,6 +340,11 @@ async function buildExecutionTrace({ executionId, userId = null }) {
     fuel: round1((e.tokens_used || 0) / 1000), fuelCap: Math.max(1, round1((e.max_tokens || 15000) / 1000)),
     promptTokens: e.prompt_tokens_used || 0, completionTokens: e.completion_tokens_used || 0,
     iterations: e.iterations_used || 0, toolCalls: e.tool_calls_used || 0,
+    // How the run talked to its tools and whether its context was compacted
+    // (Sprint AD, Phase 6). Absent on runs recorded before the fields existed.
+    protocol: (e.metrics && e.metrics.protocol) || null,
+    compactions: e.metrics && typeof e.metrics.compactions === 'number' ? e.metrics.compactions : null,
+    delegatedBy: (e.metrics && e.metrics.delegatedBy) || null,
     confidence, risk, rate: clamp(Math.round(confidence * 0.8), 10, 95),
     completionReason: okReason, state: e.current_state,
     bio: reflection?.summary || `Answered “${asText(e.goal, 90)}” using ${toolRows.length} tool call${toolRows.length === 1 ? '' : 's'} over ${e.iterations_used || 0} reasoning turn${(e.iterations_used || 0) === 1 ? '' : 's'}.`,

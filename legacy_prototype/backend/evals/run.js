@@ -12,6 +12,10 @@
 //   node evals/run.js --min-pass-rate 0.8 exit 1 below this (for CI)
 //   node evals/run.js --rescore evals/baseline.json   re-run the checks on a saved report, no inference
 //   node evals/run.js --native            run with native tool calling switched on (NATIVE_TOOL_CALLING=on)
+//   node evals/run.js --no-compare        skip the comparison with evals/baseline.json printed after a run
+//
+// After a run the report is compared with evals/baseline.json (evals/compare.js):
+// pass rate, tokens, turns, budget_exceeded share, native turns, compactions.
 //
 // Spends inference from the providers in .env. No database is touched: see harness.js.
 const fs = require('node:fs');
@@ -36,6 +40,7 @@ function parseArgs(argv) {
     else if (a === '--min-pass-rate') args.minPassRate = Number(next());
     else if (a === '--rescore') args.rescore = next();
     else if (a === '--native') args.native = true;
+    else if (a === '--no-compare') args.noCompare = true;
     else if (a === '--help' || a === '-h') args.help = true;
     else throw new Error(`unknown argument: ${a}`);
   }
@@ -112,10 +117,16 @@ function summarise(results) {
     totalCachedTokens: results.reduce((n, r) => n + r.cachedTokens, 0),
     medianUncachedTokens: median(results.map(r => r.tokens - r.cachedTokens))
   } : {};
+  const { measure } = require('./compare');
+  const m = measure(results);
   return {
     runs: results.length, passed,
     passRate: results.length ? +(passed / results.length).toFixed(3) : 0,
     medianTokens: median(results.map(r => r.tokens)),
+    medianTurns: m.medianTurns,
+    budgetExceededShare: m.budgetExceededShare,
+    ...(m.nativeTurnShare != null ? { nativeTurnShare: m.nativeTurnShare } : {}),
+    ...(m.compactedRunShare != null ? { compactedRunShare: m.compactedRunShare } : {}),
     ...cache,
     unfixturedCalls: results.reduce((n, r) => n + r.toolCalls.filter(c => c.fixture === null).length, 0),
     agents
@@ -224,6 +235,12 @@ async function main() {
   }
   if (summary.unfixturedCalls) console.log(`  ${summary.unfixturedCalls} tool call(s) had no fixture — see "fixture": null in the report`);
   console.log(`Report: ${path.relative(process.cwd(), out)}`);
+
+  const baselinePath = path.join(EVALS, 'baseline.json');
+  if (!args.noCompare && fs.existsSync(baselinePath) && path.resolve(out) !== baselinePath) {
+    const { compare, render } = require('./compare');
+    console.log('\nAgainst evals/baseline.json:\n' + render(compare(JSON.parse(fs.readFileSync(baselinePath, 'utf8')), report)));
+  }
 
   if (args.minPassRate != null && summary.passRate < args.minPassRate) return 1;
   return 0;

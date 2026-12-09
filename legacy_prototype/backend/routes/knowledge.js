@@ -655,6 +655,83 @@ router.get('/agents/overview', requireAuth, async (req, res) => {
 
 // ── GET /api/knowledge/inference/stats?days=7 ──────────────
 // Tokens, latency and per-feature breakdown — the honest inference/cost panel.
+// ── GET /api/knowledge/runtime/stats?days=7 ─────────────────────────────────
+// How the agent runtime is doing on THIS user's real runs (Sprint AD, Phase 6):
+// how runs end, tokens and turns, how often native tool calling ran or fell
+// back, how often context was compacted, delegations, MCP calls. Shown next to
+// the eval baseline (evals/baseline.json, fixtures), which is the "before".
+let baselineCache = null;
+function evalBaseline() {
+  if (baselineCache) return baselineCache;
+  try {
+    const report = require('../evals/baseline.json');
+    const { measure } = require('../evals/compare');
+    const m = measure(report.results);
+    baselineCache = { sha: report.sha, date: report.date, native: !!report.native, ...m };
+  } catch (_) { baselineCache = null; }
+  return baselineCache;
+}
+
+router.get('/runtime/stats', requireAuth, async (req, res) => {
+  try {
+    const days = Math.max(1, Math.min(90, parseInt(req.query.days) || 7));
+    const window = [String(days), req.user.id];
+    const [runs, mcp] = await Promise.all([
+      query(`
+        SELECT COUNT(*)::int AS runs,
+               COUNT(*) FILTER (WHERE completion_reason = 'natural')::int         AS natural,
+               COUNT(*) FILTER (WHERE completion_reason = 'budget_exceeded')::int AS budget_exceeded,
+               COUNT(*) FILTER (WHERE completion_reason = 'error' OR current_state = 'failed')::int AS errored,
+               COALESCE(percentile_disc(0.5) WITHIN GROUP (ORDER BY tokens_used), 0)::int     AS median_tokens,
+               COALESCE(percentile_disc(0.5) WITHIN GROUP (ORDER BY iterations_used), 0)::int AS median_turns,
+               COUNT(*) FILTER (WHERE metrics ? 'protocol')::int AS protocol_runs,
+               COALESCE(SUM((metrics->'protocol'->>'native')::int), 0)::int AS native_turns,
+               COALESCE(SUM((metrics->'protocol'->>'json')::int), 0)::int   AS json_turns,
+               COUNT(*) FILTER (WHERE (metrics->'protocol'->>'nativeOffered')::boolean
+                                  AND COALESCE((metrics->'protocol'->>'json')::int, 0) > 0)::int AS fallback_runs,
+               COUNT(*) FILTER (WHERE (metrics->'protocol'->>'nativeOffered')::boolean)::int    AS native_offered_runs,
+               COUNT(*) FILTER (WHERE metrics ? 'compactions')::int AS compaction_runs,
+               COUNT(*) FILTER (WHERE COALESCE((metrics->>'compactions')::int, 0) > 0)::int AS compacted_runs,
+               COUNT(*) FILTER (WHERE parent_execution_id IS NOT NULL)::int AS delegated_runs,
+               COUNT(*) FILTER (WHERE current_state = 'waiting')::int AS waiting
+          FROM executions
+         WHERE created_at > now() - ($1 || ' days')::interval AND user_id = $2
+           AND current_state IN ('completed', 'failed', 'cancelled', 'waiting')
+      `, window),
+      query(`
+        SELECT COUNT(*)::int AS calls, COUNT(DISTINCT tc.tool_name)::int AS tools
+          FROM tool_calls tc JOIN executions e ON e.execution_id = tc.execution_id
+         WHERE e.created_at > now() - ($1 || ' days')::interval AND e.user_id = $2
+           AND tc.tool_name LIKE 'mcp\_\_%'
+      `, window).catch(() => ({ rows: [{ calls: 0, tools: 0 }] }))
+    ]);
+    const r = runs.rows[0] || {};
+    const finished = Math.max(0, (r.runs || 0) - (r.waiting || 0));
+    const share = (n, d) => (d ? +(n / d).toFixed(3) : null);
+    res.json({
+      days,
+      live: {
+        runs: r.runs || 0,
+        naturalShare: share(r.natural, finished),
+        budgetExceededShare: share(r.budget_exceeded, finished),
+        errorShare: share(r.errored, finished),
+        medianTokens: r.median_tokens || 0,
+        medianTurns: r.median_turns || 0,
+        nativeTurnShare: r.protocol_runs ? share(r.native_turns, r.native_turns + r.json_turns) : null,
+        fallbackRunShare: r.native_offered_runs ? share(r.fallback_runs, r.native_offered_runs) : null,
+        compactedRunShare: r.compaction_runs ? share(r.compacted_runs, r.compaction_runs) : null,
+        delegatedRuns: r.delegated_runs || 0,
+        waitingForApproval: r.waiting || 0,
+        mcpCalls: (mcp.rows[0] && mcp.rows[0].calls) || 0
+      },
+      baseline: evalBaseline()
+    });
+  } catch (err) {
+    console.error('Runtime stats error:', err);
+    res.status(500).json({ error: 'Failed to load runtime stats' });
+  }
+});
+
 router.get('/inference/stats', requireAuth, async (req, res) => {
   try {
     const days = Math.max(1, Math.min(90, parseInt(req.query.days) || 7));

@@ -110,6 +110,13 @@
    </div>
   </div>
 
+  <!-- Agent runtime (Sprint AD, Phase 6) -->
+  <div class="card p-5 mt-4">
+   <div class="font-bold text-sm flex items-center gap-2 mb-1"><span class="material-symbols-outlined" style="font-size:18px;color:var(--accent)">speed</span> Agent runtime</div>
+   <p class="text-xs mb-4" style="color:var(--sub)">Your runs in the last 7 days, next to the eval baseline (48 fixed tasks, offline tools). The baseline is a yardstick, not the same questions.</p>
+   <div id="runtime"><div class="skel" style="height:90px"></div></div>
+  </div>
+
   <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 mt-4">
    <!-- Insights -->
    <div class="card p-5">
@@ -290,6 +297,27 @@ async function loadStores(){
  try{ const d=await api('/api/knowledge/memory/overview'); document.getElementById('stores').innerHTML=d.stores.map(storeCard).join(''); }
  catch(e){ document.getElementById('stores').innerHTML=`<div class="card p-4 text-sm" style="color:var(--sub)">Memory overview unavailable.</div>`; }
 }
+async function loadRuntime(){
+ const el=document.getElementById('runtime');
+ try{
+  const d=await api('/api/knowledge/runtime/stats?days=7'); const L=d.live||{}, B=d.baseline||{};
+  const pct=v=>v==null?'—':(Math.round(v*1000)/10)+'%';
+  const num=v=>v==null?'—':fmt(v);
+  const row=(label,live,base,note)=>`<tr><td class="py-1.5 pr-3 text-xs">${label}${note?`<div class="text-[11px]" style="color:var(--sub)">${note}</div>`:''}</td><td class="py-1.5 pr-3 text-right stat-num text-sm">${live}</td><td class="py-1.5 text-right text-xs" style="color:var(--sub)">${base}</td></tr>`;
+  if(!L.runs){ el.innerHTML=`<div class="text-xs" style="color:var(--sub)">No runs in the last 7 days. Ask an agent something and this fills in.</div>`; return; }
+  el.innerHTML=`<table class="w-full"><thead><tr><th class="text-left text-[11px] font-semibold pb-1" style="color:var(--sub)"></th><th class="text-right text-[11px] font-semibold pb-1" style="color:var(--sub)">your runs</th><th class="text-right text-[11px] font-semibold pb-1" style="color:var(--sub)">eval baseline${B.sha?` · ${esc(B.sha)}`:''}</th></tr></thead><tbody>`+
+   row('Runs',num(L.runs),num(B.runs))+
+   row('Finished with an answer',pct(L.naturalShare),B.passRate==null?'—':pct(B.passRate)+' passed','Baseline column is the eval pass rate.')+
+   row('Stopped by the token budget',pct(L.budgetExceededShare),pct(B.budgetExceededShare))+
+   row('Ended in an error',pct(L.errorShare),pct(B.errorShare))+
+   row('Median tokens per run',num(L.medianTokens),num(B.medianTokens))+
+   row('Median reasoning turns',num(L.medianTurns),num(B.medianTurns))+
+   row('Turns on native tool calling',pct(L.nativeTurnShare),pct(B.nativeTurnShare),L.fallbackRunShare!=null?`${pct(L.fallbackRunShare)} of runs offered native fell back to JSON at least once`:'')+
+   row('Runs that compacted context',pct(L.compactedRunShare),pct(B.compactedRunShare))+
+   `</tbody></table>`+
+   `<div class="text-[11px] mt-3 pt-2 flex flex-wrap gap-x-4 gap-y-1" style="color:var(--sub);border-top:1px solid var(--border)"><span>${fmt(L.delegatedRuns)} delegated sub-run${L.delegatedRuns===1?'':'s'}</span><span>${fmt(L.mcpCalls)} MCP tool call${L.mcpCalls===1?'':'s'}</span><span>${fmt(L.waitingForApproval)} waiting for your approval</span></div>`;
+ }catch(e){ el.innerHTML=`<div class="text-xs" style="color:var(--sub)">Runtime stats unavailable.</div>`; }
+}
 async function loadInference(){
  try{
   const d=await api('/api/knowledge/inference/stats?days=7'); const t=d.totals||{};
@@ -412,7 +440,7 @@ document.getElementById('dreamBtn').addEventListener('click', async ()=>{
  b.disabled=false; b.style.opacity=1;
 });
 
-loadVitals(); loadGrowth(); loadStores(); loadInference(); loadInsights();
+loadVitals(); loadGrowth(); loadStores(); loadInference(); loadRuntime(); loadInsights();
 // Patterns first: it populates prefsByAgent, which the agent cortex panel reads.
 loadPatterns().then(loadAgents);
 </script>
