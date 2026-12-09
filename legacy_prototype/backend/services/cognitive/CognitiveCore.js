@@ -17,6 +17,7 @@ const { createExecution, updateState, completeExecution, failExecution, checkBud
 const { STATES, WAIT_REASONS } = require('./StateMachine');
 const brainStream = require('./BrainStream');
 const hooks = require('./hooks');
+const { toolScope } = require('./ToolRegistry');
 const RaceState = require('./RaceState');
 const { getRouteStatsCached, scoreLegs, districtOf } = require('./RouteStats');
 const { getLearnedWeights } = require('./RouteOptimizer');
@@ -215,7 +216,12 @@ async function _runWithinStallClock({
   // parked, from the state its transcript recorded, instead of creating one.
   // { execution, entries, hasPlanned, nextSeq, nextSynthetic, tokenDiscount,
   //   parkedAt, parkedStep, pendingCall, note }
-  resume = null
+  resume = null,
+  // Set only by DelegateTool (Sprint AD, Phase 5): this run is a delegated
+  // sub-task. { executionId, agentId, toolScope, ceilingAgents }. The run may
+  // use only tools in the parent's scope, cannot delegate, does not park for
+  // approval, and its budget (already carved from the parent's) is a ceiling.
+  parent = null
 }) {
   // Load this agent's runtime tuning (risk + traits + optional per-agent model
   // and budget) once, BEFORE the execution row is created — the budget it may
@@ -253,6 +259,15 @@ async function _runWithinStallClock({
     console.warn(`⚠️ CognitiveCore: could not load runtime settings for ${agentName}: ${cfgErr.message}`);
   }
 
+  // A delegated run is shown only the tools its parent also holds, and never
+  // `delegate` (depth limit 1). ToolManager enforces the same at call time;
+  // this keeps the prompt from offering what would be refused. The list always
+  // keeps search and wikipedia, so it is never empty ("unconfigured").
+  if (parent) {
+    const ceiling = new Set(parent.toolScope || []);
+    agentTools = [...toolScope(agentName, agentTools)].filter(t => ceiling.has(t) && t !== 'delegate');
+  }
+
   // 1. Create execution record.
   // Overrides are applied on "is it a number", not on truthiness: a caller that
   // asks for 0 of something means 0, and silently swapping that for the default
@@ -283,6 +298,9 @@ async function _runWithinStallClock({
   const isFloor = budget && budget.floor === true;
   const pick = (callerValue, agentValue) => {
     if (!override(callerValue)) return agentValue;
+    // A delegated run's budget is a slice of its parent's: never exceed it,
+    // and never exceed the child agent's own ceiling either.
+    if (parent && override(agentValue)) return Math.min(Number(callerValue), Number(agentValue));
     if (isFloor && override(agentValue)) return Math.max(Number(callerValue), Number(agentValue));
     return callerValue;
   };
@@ -306,6 +324,13 @@ async function _runWithinStallClock({
     ...(override(effectiveBudget.maxRuntimeSeconds) ? { maxRuntimeSeconds: Number(effectiveBudget.maxRuntimeSeconds) } : {})
   });
   const execId = execution.execution_id;
+  // Who delegated this run (the column dates from migration 004, unused until
+  // now). Best-effort, like the metrics stamps: a missing link must not fail
+  // the child.
+  if (parent && parent.executionId && !resume) {
+    query('UPDATE executions SET parent_execution_id = $1 WHERE execution_id = $2', [parent.executionId, execId])
+      .catch(err => console.warn(`⚠️ CognitiveCore: could not link ${execId} to parent ${parent.executionId}: ${err.message}`));
+  }
   // The hours a run sat waiting for a person are not working time. Charged to
   // the stall ledger, they come off the runtime ceiling the way provider
   // backoff does — otherwise every approval resumed straight into a breach.
@@ -353,6 +378,15 @@ async function _runWithinStallClock({
     agentId: execution.assigned_agent || null,
     agentName,
     conversationId,
+    // For DelegateTool: which run is delegating, what it may hand down, and
+    // how deep it already is. ceilingAgents are the agents above this run,
+    // whose grants ToolManager also checks.
+    executionId: execId,
+    workload,
+    allowWeb,
+    depth: parent ? 1 : 0,
+    ceilingAgents: parent ? [parent.agentId, ...(parent.ceilingAgents || [])].filter(Boolean) : [],
+    toolScope: [...toolScope(agentName, agentTools)],
     missionId: typeof conversationId === 'string' && conversationId.startsWith('mission_')
       ? conversationId.slice('mission_'.length)
       : null
@@ -967,7 +1001,7 @@ async function _runWithinStallClock({
             const ran = await runToolCall({ tool: step.tool, input: step.input || goal }, {
               source: 'plan', why: step.description || null, logExtra: { planStep: step.step }
             });
-            if (ran.thrown && ran.thrown.name === 'ApprovalRequiredError') {
+            if (ran.thrown && ran.thrown.name === 'ApprovalRequiredError' && !parent) {
               pendingApproval = { tool: ran.thrown.toolName, input: ran.thrown.toolInput, planStep: step.step };
             }
             accumulatedToolResults.push({ tool: step.tool, input: step.input, result: ran.output, turn: stepsTurn });
@@ -1041,7 +1075,7 @@ async function _runWithinStallClock({
             const ran = await runAdmitted({ tool: call.tool, input: call.input }, call.ctx, { validate: result.protocol === 'native' });
             if (ran.thrown) {
               console.warn(`⚠️ CognitiveCore: Tool "${call.tool}" failed: ${ran.thrown.message}`);
-              if (ran.thrown.name === 'ApprovalRequiredError' && !pendingApproval) {
+              if (ran.thrown.name === 'ApprovalRequiredError' && !pendingApproval && !parent) {
                 pendingApproval = { tool: ran.thrown.toolName, input: ran.thrown.toolInput };
               }
             }

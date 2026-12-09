@@ -46,7 +46,8 @@ const TOOL_IMPLEMENTATIONS = {
   file_read: require('../../tools/FileReadTool'),
   file_write: require('../../tools/FileWriteTool'),
   file_edit: require('../../tools/FileEditTool'),
-  glob: require('../../tools/GlobTool')
+  glob: require('../../tools/GlobTool'),
+  delegate: require('../../tools/DelegateTool')
 };
 
 /**
@@ -191,6 +192,17 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
   const permitted = await checkPermission(agentId, toolName);
   if (!permitted) {
     throw new Error(`Agent "${agentId}" does not have permission to use tool "${toolName}"`);
+  }
+
+  // A delegated run (DelegateTool) holds only what its parent holds too: every
+  // agent above it must also be granted the tool. And it cannot delegate again.
+  for (const ceiling of context.ceilingAgents || []) {
+    if (!(await checkPermission(ceiling, toolName))) {
+      throw new Error(`Tool "${toolName}" is not available to a task delegated by "${ceiling}"`);
+    }
+  }
+  if (toolName === 'delegate' && (context.depth || 0) >= 1) {
+    throw new Error('A delegated task cannot delegate further');
   }
 
   // Human-in-the-loop gate, by risk tier (toolPolicy.js). external, money and

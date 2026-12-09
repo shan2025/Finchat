@@ -21,7 +21,7 @@ const path = require('path');
 const {
   listTools, getToolNames, ADVANCED_SYSTEM_TOOLS, ADMIN_AGENT_ID,
   HOST_ACCESS_TOOLS, systemToolsFor, DIAGNOSTIC_AGENT_ID, HOPPER_HOST_TOOLS,
-  HOST_TOOLS_ENABLED
+  HOST_TOOLS_ENABLED, OPT_IN_TOOLS
 } = require('../services/cognitive/ToolRegistry');
 const { execFileSync } = require('child_process');
 
@@ -72,8 +72,8 @@ describe('tool visibility is scoped to the agent', () => {
     const all = getToolNames();
     const scoped = namesFor({ agentId: 'nova' });
     const hidden = all.filter(n => !scoped.includes(n));
-    assert.deepStrictEqual(hidden.sort(), [...RESTRICTED].sort(),
-      'exactly the ADVANCED_SYSTEM_TOOLS should be hidden — nothing more');
+    assert.deepStrictEqual(hidden.sort(), [...RESTRICTED, ...OPT_IN_TOOLS].sort(),
+      'exactly the ADVANCED_SYSTEM_TOOLS and the opt-in tools should be hidden — nothing more');
   });
 });
 

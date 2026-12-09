@@ -153,9 +153,11 @@ function memoryRepository() {
  * @param {Array}    opts.agents        agent configs (evals/agents.json → agents)
  * @param {boolean} [opts.live]         real tools instead of fixtures (outputs recorded)
  * @param {Function} [opts.runInference] replaces the real provider call — unit tests only
+ * @param {string[]} [opts.realTools] tools left unstubbed, offline too — for tools
+ *                   that only call back into the loop, like `delegate`
  * @returns {{ runTask: Function, repository: object }}
  */
-function loadHarness({ agents, live = false, runInference = null } = {}) {
+function loadHarness({ agents, live = false, runInference = null, realTools = [] } = {}) {
   poisonInfrastructureEnv();
 
   // Per-task state, reset by runTask. Every stub reads it at call time, so the
@@ -241,6 +243,7 @@ function loadHarness({ agents, live = false, runInference = null } = {}) {
   // task's fixtures — or, live, by the real module with its output recorded.
   const modules = toolModules();
   for (const [tool, rel] of Object.entries(modules)) {
+    if (realTools.includes(tool)) { forget(rel); continue; }
     const real = live ? require(backendPath(rel)) : null;
     forget(rel);
     stub(rel + '.js', {

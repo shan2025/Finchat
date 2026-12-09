@@ -59,10 +59,14 @@ describe('the seed rule is the rule agents are shown by', () => {
   // agent_configs the evals use. If this and toolScope disagree, an agent is
   // either shown a tool it is refused or holds one it is never shown.
   const SYSTEM_READ = { plato: ['file_read', 'glob'], hopper: ['file_read', 'glob'] };
+  // Grants written by migrations after 067, per agent.
+  const LATER_GRANTS = {
+    plato: ['delegate'] // 069
+  };
   function seededFor(agentId, tools) {
     const all = !Array.isArray(tools) || tools.length === 0 || agentId === 'plato';
     const granted = seed.ORDINARY_TOOLS.filter(t => all || tools.includes(t) || ['search', 'wikipedia'].includes(t));
-    return new Set([...granted, ...(SYSTEM_READ[agentId] || [])]);
+    return new Set([...granted, ...(SYSTEM_READ[agentId] || []), ...(LATER_GRANTS[agentId] || [])]);
   }
 
   const { agents } = require('../evals/agents.json');

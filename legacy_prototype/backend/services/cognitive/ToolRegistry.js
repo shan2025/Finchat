@@ -814,6 +814,24 @@ const TOOLS = {
     rateLimitPerMinute: 20
   },
 
+  delegate: {
+    name: 'delegate',
+    // The call itself only starts another agent's run; every tool that run
+    // makes is gated by its own tier, for this same user. See DelegateTool.
+    risk: 'read',
+    description: 'Hand one self-contained sub-task to a specialist agent and get its final answer back. Use it when the goal needs another agent\'s domain (e.g. rasha for jobs, nova for research papers, atlas for the user\'s holdings). The specialist starts fresh: put everything it needs in "task". It cannot delegate further, and it can only use tools you also hold. Input: {"agent":"nova","task":"Find the three most-cited 2025 papers on retrieval-augmented generation and summarise each in two lines."}',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent: { type: 'string', description: 'The specialist agent id, e.g. "nova", "rasha", "atlas", "aurelius", "feynman"' },
+        task: { type: 'string', description: 'The complete sub-task, with all the context the specialist needs' }
+      },
+      required: ['agent', 'task']
+    },
+    cacheTTLSeconds: 0, // every delegation is a fresh run
+    rateLimitPerMinute: 10
+  },
+
   bash: {
     name: 'bash',
     risk: 'host',
@@ -1040,6 +1058,12 @@ function systemToolsFor(agentId) {
 // resolves by either ignoring the rule or inventing the call.
 const ALWAYS_AVAILABLE_TOOLS = new Set(['search', 'wikipedia']);
 
+// Tools an unconfigured agent does NOT get by default: only the admin, or an
+// agent whose agent_configs.tools names them. `delegate` starts other agents'
+// runs, which is a capability to hand out on purpose (migration 069 grants it
+// to plato), not something every agent with an empty list should inherit.
+const OPT_IN_TOOLS = new Set(['delegate']);
+
 /**
  * List registered tools for injecting into system prompts.
  *
@@ -1120,6 +1144,7 @@ function toolScope(agentId = null, agentTools = null) {
 
   return new Set(Object.keys(TOOLS)
     .filter(name => !ADVANCED_SYSTEM_TOOLS.has(name) || systemTools.has(name))
+    .filter(name => !OPT_IN_TOOLS.has(name) || isAdmin || (scoped && scoped.has(name)))
     .filter(name => !scoped || scoped.has(name)));
 }
 
@@ -1132,7 +1157,7 @@ function getToolNames() {
 
 module.exports = {
   TOOLS, getToolMeta, listTools, toolScope, getToolNames, toolTrust, TOOL_TRUST,
-  ADVANCED_SYSTEM_TOOLS, HOST_ACCESS_TOOLS, ADMIN_AGENT_ID, ALWAYS_AVAILABLE_TOOLS,
+  ADVANCED_SYSTEM_TOOLS, HOST_ACCESS_TOOLS, ADMIN_AGENT_ID, ALWAYS_AVAILABLE_TOOLS, OPT_IN_TOOLS,
   systemToolsFor, DIAGNOSTIC_AGENT_ID, DIAGNOSTIC_READ_TOOLS, HOPPER_HOST_TOOLS,
   HOST_TOOLS_ENABLED
 };

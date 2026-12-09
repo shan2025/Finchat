@@ -37,6 +37,7 @@ const TOOL_DISTRICT = {
   jobs: D.careers, resume: D.careers, applications: D.careers, apply_draft: D.careers, gmail: D.careers,
   neural_map: D.knowledge,
   notifications: D.ops, mission: D.ops, drive: D.ops, boards: D.ops,
+  delegate: D.ops, // hands work to another agent — orchestration, not a domain
   bash: D.system, file_read: D.system, file_write: D.system, file_edit: D.system,
   glob: D.system, diagnostics: D.system, system_status: D.system
 };
@@ -44,7 +45,7 @@ const DEFAULT_DISTRICT = ['tools', 'Tools', 'n'];
 // Generic tools every agent carries — they say nothing about where it lives.
 // drive and boards are workspace utilities, not a specialism — Plato carrying
 // them must not move him off the hub.
-const GENERIC_TOOLS = new Set(['search', 'fetch', 'crawl', 'mission', 'drive', 'boards']);
+const GENERIC_TOOLS = new Set(['search', 'fetch', 'crawl', 'mission', 'drive', 'boards', 'delegate']);
 
 // An agent's home district. When the agent's primary task is known
 // (agents/taskFit), home is that task's district: Atlas carries six market-data
