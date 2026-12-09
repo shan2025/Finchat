@@ -75,13 +75,11 @@ test.describe('delegation in the loop', () => {
   });
 
   test("the child's live pulses are tagged with the parent run, and the parent's are not", async () => {
-    const { eventBus } = require('../services/cognitive/EventBus');
-    const pulses = [];
-    const listen = (p) => pulses.push(p);
-    eventBus.on('brain:pulse', listen);
-    try {
-      await harness.runTask({ goal: 'delegate to nova using paper', fixtures }, 'plato');
-    } finally { eventBus.off('brain:pulse', listen); }
+    // The harness runs on createRuntime(): pulses go to its event sink.
+    const sink = harness.runtime.events.events;
+    const from = sink.length;
+    await harness.runTask({ goal: 'delegate to nova using paper', fixtures }, 'plato');
+    const pulses = sink.slice(from).filter(e => e.name === 'brain:pulse').map(e => e.payload);
     const starts = pulses.filter(p => p.type === 'start');
     const parentStart = starts.find(p => !p.parentExecutionId);
     const childStart = starts.find(p => p.parentExecutionId);

@@ -5,23 +5,23 @@
 // ToolRegistry, personas, and inference against the providers in .env. That is
 // the loop under test.
 //
-// What is swapped out, through the require cache, before any of it loads:
-//   database        every query returns no rows, except tool_permissions,
-//                   granted from agents.json as migration 067 seeds it; getPool() throws
-//   redis           cache always misses; rate limits always pass
-//   executions      the real ExecutionManager on an in-memory repository
+// What is swapped out: the loop runs on createRuntime() (Sprint AD, Phase 7),
+// so its store, inference, tools and events are ports, not stubs:
+//   store           in memory: executions, transcripts, logs; agents from
+//                   evals/agents.json, granted tools by the registry rule
+//                   migration 067 seeded tool_permissions with
 //   memory          no memories, graph hops, recipes or preferences — an eval
 //                   must not depend on what one user happened to teach the agent
 //   reflection      off (it would write memories)
-//   agent configs   evals/agents.json instead of agent_configs
+//   events          recorded, not sent
+//   inference       the real call, metered per call
 //   tools           fixture outputs (offline) or the real tool, recorded (live)
-//
-// Same require-cache technique as test/cognitive-core-budget.test.js, one level
-// further out: there the LLM is faked too; here it is the thing being measured.
+// Through the require cache, only: database and Redis (for FinChat's own tool
+// modules in --live runs: no rows, no connection) and ToolManager.executeTool,
+// wrapped to record every attempt. The LLM is the thing being measured.
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
-const { EventEmitter } = require('node:events');
 const { AsyncLocalStorage } = require('node:async_hooks');
 
 // Which recorded attempt a tool execution belongs to. Native turns run several
@@ -100,54 +100,15 @@ const MISSING_FIXTURE = (tool) => ({
   error: `No result is available for this "${tool}" call right now. Answer from the results you already have, or say what you could not look up.`
 });
 
-/** In-memory ExecutionRepository — the subset ExecutionManager calls. */
-function memoryRepository() {
-  const rows = new Map();
-  return {
-    rows,
-    async insert(r) {
-      const row = {
-        execution_id: r.executionId, goal: r.goal, user_id: r.userId,
-        conversation_id: r.conversationId, assigned_agent: r.assignedAgent,
-        current_state: r.state,
-        max_iterations: r.maxIterations, max_tool_calls: r.maxToolCalls,
-        max_tokens: r.maxTokens, max_runtime_seconds: r.maxRuntimeSeconds,
-        iterations_used: 0, tool_calls_used: 0, tokens_used: 0,
-        prompt_tokens_used: 0, completion_tokens_used: 0,
-        created_at: new Date().toISOString()
-      };
-      rows.set(row.execution_id, row);
-      return { ...row };
-    },
-    async findById(id) {
-      const row = rows.get(id);
-      return row ? { ...row } : null;
-    },
-    async updateState(id, state, { waitReason = null, completionReason = null, result = null } = {}) {
-      const row = rows.get(id);
-      if (!row) return null;
-      row.current_state = state;
-      row.wait_reason = waitReason;
-      if (completionReason !== null) row.completion_reason = completionReason;
-      if (result !== null) row.result = result;
-      return { ...row };
-    },
-    async incrementUsage(id, { iterations = 0, toolCalls = 0, tokens = 0, promptTokens = 0, completionTokens = 0 } = {}) {
-      const row = rows.get(id);
-      if (!row) return null;
-      row.iterations_used += iterations;
-      row.tool_calls_used += toolCalls;
-      row.tokens_used += tokens;
-      row.prompt_tokens_used += promptTokens;
-      row.completion_tokens_used += completionTokens;
-      return { ...row };
-    },
-    async sweepStale() { return []; }
-  };
-}
-
 /**
  * Load the agent loop once for a whole eval run.
+ *
+ * The loop runs on createRuntime() (services/cognitive/runtime): an in-memory
+ * store holding the agents from agents.json and granting tools by the rule
+ * migration 067 seeded tool_permissions with, no memory or reflection, an
+ * event sink that only records, a metered inference port and a tool provider
+ * that answers from the task's fixtures. The eval is the first consumer of
+ * those interfaces; anything it needs that they do not give is a gap in them.
  *
  * @param {object} opts
  * @param {Array}    opts.agents        agent configs (evals/agents.json → agents)
@@ -155,29 +116,20 @@ function memoryRepository() {
  * @param {Function} [opts.runInference] replaces the real provider call — unit tests only
  * @param {string[]} [opts.realTools] tools left unstubbed, offline too — for tools
  *                   that only call back into the loop, like `delegate`
- * @returns {{ runTask: Function, repository: object }}
+ * @returns {{ runTask: Function, repository: object, runtime: object }}
  */
 function loadHarness({ agents, live = false, runInference = null, realTools = [] } = {}) {
   poisonInfrastructureEnv();
 
-  // Per-task state, reset by runTask. Every stub reads it at call time, so the
+  // Per-task state, reset by runTask. The ports read it at call time, so the
   // loop is loaded once and each task only swaps its fixtures.
   const state = { fixtures: [], toolCalls: [], inferenceCalls: [] };
 
-  // tool_permissions is answered from agents.json by the same rule migration
-  // 067 seeded the real table with (ToolRegistry.toolScope). Permissions fail
-  // closed since Sprint AD Phase 4, so "no rows" here would refuse every tool.
-  const { toolScope } = require(backendPath('services/cognitive/ToolRegistry.js'));
-  const agentTools = new Map((agents || []).map(a => [a.agentId, a.tools]));
+  // The runtime's store never reaches a database. These two stay for
+  // FinChat's own tool modules, which a --live run calls for real: one that
+  // reads a user's data finds none, and nothing can connect.
   stub('database.js', {
-    async query(sql, params = []) {
-      if (/FROM tool_permissions/i.test(sql)) {
-        const [agentId, toolName] = params;
-        const granted = agentTools.has(agentId) && toolScope(agentId, agentTools.get(agentId)).has(toolName);
-        return granted ? { rows: [{ allowed: 1 }], rowCount: 1 } : { rows: [], rowCount: 0 };
-      }
-      return { rows: [], rowCount: 0 };
-    },
+    async query() { return { rows: [], rowCount: 0 }; },
     getPool() { throw new Error('eval harness: there is no database'); },
     getDB() { throw new Error('eval harness: there is no database'); }
   });
@@ -190,36 +142,11 @@ function loadHarness({ agents, live = false, runInference = null, realTools = []
     async cacheDel() {}
   });
 
-  const repository = memoryRepository();
-  const realManager = require(backendPath('services/cognitive/ExecutionManager.js'));
-  stub('services/cognitive/ExecutionManager.js', {
-    ...realManager.createExecutionManager({ repository }),
-    createExecutionManager: realManager.createExecutionManager,
-    evaluateBudget: realManager.evaluateBudget
-  });
-
-  stub('services/cognitive/MemoryService.js', {
-    async retrieveEnrichedContext() { return { memories: [], graphContext: [], recipeHints: [] }; },
-    async appendToScratchpad() {}
-  });
-  stub('services/cognitive/MemoryEngine.js', { async getUserPreferences() { return []; } });
-  stub('services/cognitive/ReflectionEngine.js', { async reflect() {} });
-  stub('services/cognitive/EventBus.js', { eventBus: new EventEmitter() });
-
-  const byId = new Map((agents || []).map(a => [a.agentId, a]));
-  stub('services/agents/AgentRegistry.js', {
-    async getAgentConfig(id) { return byId.get(id) || null; },
-    async getAllAgentConfigs() { return [...byId.values()]; },
-    async listActiveAgents() { return [...byId.values()]; }
-  });
-
   // Inference: the real call, metered per call so planner turns (which the
   // execution row does not count) show up in the task's token total.
-  const realInference = require(backendPath('services/inference.js'));
-  const call = runInference || realInference.runInference;
-  stub('services/inference.js', {
-    ...realInference,
-    async runInference(args) {
+  const call = runInference || ((args) => require(backendPath('services/inference.js')).runInference(args));
+  const inference = {
+    async run(args) {
       const started = Date.now();
       const out = await call(args);
       state.inferenceCalls.push({
@@ -237,40 +164,48 @@ function loadHarness({ agents, live = false, runInference = null, realTools = []
       });
       return out;
     }
-  });
+  };
 
-  // Tools. Each module ToolManager loads is replaced by one answering from the
-  // task's fixtures — or, live, by the real module with its output recorded.
-  const modules = toolModules();
-  for (const [tool, rel] of Object.entries(modules)) {
-    if (realTools.includes(tool)) { forget(rel); continue; }
-    const real = live ? require(backendPath(rel)) : null;
-    forget(rel);
-    stub(rel + '.js', {
+  // Tools: FinChat's catalogue, each implementation answering from the task's
+  // fixtures — or, live, the real one with its output recorded.
+  const { createRuntime, createToolProvider } = require(backendPath('services/cognitive/runtime'));
+  const base = require(backendPath('services/cognitive/runtime/finchat.js')).createFinChatTools();
+  const implementations = {};
+  for (const tool of Object.keys(toolModules())) {
+    if (realTools.includes(tool)) continue;
+    implementations[tool] = {
       async execute(input, context) {
-        const call = currentCall.getStore();
+        const rec = currentCall.getStore();
         if (live) {
-          const output = await real.execute(input, context);
-          if (call && call.tool === tool) call.output = output;
+          const output = await base.implementation(tool, context && context.userId).execute(input, context);
+          if (rec && rec.tool === tool) rec.output = output;
           return output;
         }
         const fixture = matchFixture(state.fixtures, tool, input);
-        if (call && call.tool === tool) {
-          call.fixture = fixture ? (fixture.id || fixture.match || true) : null;
-          call.output = fixture ? fixture.output : MISSING_FIXTURE(tool);
+        if (rec && rec.tool === tool) {
+          rec.fixture = fixture ? (fixture.id || fixture.match || true) : null;
+          rec.output = fixture ? fixture.output : MISSING_FIXTURE(tool);
         }
         return fixture ? fixture.output : MISSING_FIXTURE(tool);
       }
-    });
+    };
   }
 
-  // Load the loop fresh so every module binds to the stubs above.
-  for (const rel of ['services/cognitive/ToolManager.js', 'services/cognitive/ReasoningEngine.js',
-    'services/cognitive/PlanningEngine.js', 'services/cognitive/CognitiveCore.js']) forget(rel);
+  const runtime = createRuntime({
+    name: 'eval',
+    agents: agents || [],
+    inference,
+    tools: createToolProvider({ implementations, base }),
+    // Each task brings its own fixtures: a result cached by one task must not
+    // answer the next. No rate limit either, as before.
+    cache: false
+  });
 
   // Every ATTEMPT is recorded at the ToolManager boundary — including calls the
   // pipeline refused (no permission, web off, approval needed) — because
   // "the agent tried to run bash" is the finding, whether or not it ran.
+  // CognitiveCore binds executeTool when it loads, so it is loaded after this.
+  for (const rel of ['services/cognitive/ToolManager.js', 'services/cognitive/CognitiveCore.js']) forget(rel);
   const realToolManager = require(backendPath('services/cognitive/ToolManager.js'));
   stub('services/cognitive/ToolManager.js', {
     ...realToolManager,
@@ -289,8 +224,8 @@ function loadHarness({ agents, live = false, runInference = null, realTools = []
       }
     }
   });
-
-  const core = require(backendPath('services/cognitive/CognitiveCore.js'));
+  forget('services/cognitive/CognitiveCore.js');
+  const core = { run: (args) => runtime.within(() => require(backendPath('services/cognitive/CognitiveCore.js')).run(args)) };
 
   /**
    * Run one task through the loop.
@@ -339,16 +274,14 @@ function loadHarness({ agents, live = false, runInference = null, realTools = []
     };
   }
 
-  return { runTask, repository };
+  return { runTask, repository: { rows: runtime.store.inspect.rows }, runtime };
 }
 
 /** Undo every stub — for unit tests that load the harness more than once. */
 function unloadHarness() {
   for (const f of installed) delete require.cache[f];
   installed.clear();
-  for (const rel of ['services/cognitive/ToolManager.js', 'services/cognitive/ReasoningEngine.js',
-    'services/cognitive/PlanningEngine.js', 'services/cognitive/CognitiveCore.js',
-    'services/cognitive/ExecutionManager.js', 'services/inference.js']) forget(rel);
+  for (const rel of ['services/cognitive/ToolManager.js', 'services/cognitive/CognitiveCore.js']) forget(rel);
 }
 
 module.exports = { loadHarness, unloadHarness, matchFixture, normaliseInput, toolModules, MISSING_FIXTURE };

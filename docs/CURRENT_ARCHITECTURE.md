@@ -167,7 +167,13 @@ if either comes back.
    - the `query` dependency is resolved lazily inside the call, never at module load, so
      importing a repository in a test never opens a pool
 
-   Next candidates by coupling: `AgentRegistry`, `ToolManager`, `MemoryEngine`
+   The agent loop goes further (Sprint AD, Phase 7): it reaches storage only
+   through the `store` port (`services/cognitive/runtime/ports.js`), whose
+   default (`runtime/finchat.js`) holds the SQL that used to be in
+   CognitiveCore, ToolManager and toolPolicy. `createRuntime()` runs the same
+   loop on an in-memory store.
+
+   Next candidates by coupling: `AgentRegistry`, `MemoryEngine`
    (31 `query()` calls — the largest single remaining consumer), `proof.js`.
 2. **Duplicated code.** Two dead trees shadow the live one: `_ARCHIVED_backend_unused/`
    (65 files, tracked in git — safe to delete) and `_ARCHIVED_api/` (5,725 files, almost

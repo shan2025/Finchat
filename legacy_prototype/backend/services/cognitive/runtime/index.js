@@ -71,6 +71,7 @@ function createToolProvider({ implementations = {}, only = false, base = createF
  * @param {object} [opts.events]     an EventSink — an in-memory recorder by default
  * @param {Function} [opts.onEvent]  shortcut: listener for the default event sink
  * @param {object} [opts.userPolicies] userId → tool_risk_policy, for the in-memory store
+ * @param {boolean} [opts.cache]       false turns the in-memory store's cache and rate limit off
  */
 function createRuntime(opts = {}) {
   const tools = opts.tools || createFinChatTools();
@@ -80,6 +81,7 @@ function createRuntime(opts = {}) {
   const store = opts.store || createMemoryStore({
     agents: opts.agents || [],
     userPolicies: opts.userPolicies || {},
+    cache: opts.cache !== false,
     grants: (agentId, toolName) => {
       const cfg = agentsById.get(agentId);
       if (!cfg) return false;

@@ -1,6 +1,6 @@
 # Sprint AD — Harness-grade agent runtime
 
-**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction). Phase 3 built (approved runs continue the same execution). Both need migration 066 on production. Phase 4 built (permissions fail closed, risk tiers); needs migrations 067 and 068 on production, applied together with the code. Phase 5 built (hooks, `delegate`, authored skills, MCP client, personal MCP servers); needs migrations 069–072 on production, with the code. Phase 6 built except the eval re-run (needs provider keys). Phase 7 not started
+**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction). Phase 3 built (approved runs continue the same execution). Both need migration 066 on production. Phase 4 built (permissions fail closed, risk tiers); needs migrations 067 and 068 on production, applied together with the code. Phase 5 built (hooks, `delegate`, authored skills, MCP client, personal MCP servers); needs migrations 069–072 on production, with the code. Phase 6 built except the eval re-run (needs provider keys). Phase 7 built (the loop on four ports, `createRuntime()`, `finchat-agent` CLI, evals on the runtime); no migration
 **Written:** 2026-11-27, against `d7876b8`
 
 ---
@@ -677,6 +677,81 @@ Only if FinChat should become something other people build on. Extract
 The move to repositories (`CURRENT_ARCHITECTURE.md` §9) is already halfway
 there. Add a headless CLI runner (`finchat-agent run --agent nova "…"`).
 
+Started on request before the Phase 6 numbers were in. Nothing here changes
+what the app does: FinChat's own implementations are the defaults.
+
+Built:
+- **Four ports** (`services/cognitive/runtime/ports.js`):
+  - `store`: executions, transcripts, memory, agents, permissions, tool log,
+    user policy and cache, plus optional route hints and `savePlan`;
+  - `inference`: `run(args)`;
+  - `tools`: `meta`, `scope`, `list`, `trust`, `implementation` (the
+    registry, MCP included);
+  - `events`: `emit`, `notify`, and optionally `audit`.
+  - `assertPort` names whatever a port is missing.
+- **The run path uses only the ports.** That covers CognitiveCore, the
+  ToolManager pipeline, toolPolicy, ExecutionManager, the reasoning, planning
+  and reflection engines, ContextBuilder, nativeTools, Transcript,
+  BrainStream, the Sentinel audit hook and `delegate`. The SQL moved
+  unchanged into `runtime/finchat.js` (the defaults); ToolManager no longer
+  issues any SQL itself. Run-path modules no longer load the database module
+  just by being required.
+- **Ports are chosen per call** (AsyncLocalStorage, `withPorts`). Two
+  runtimes can run in one process beside the app without seeing each other's
+  runs. Dependencies are resolved at call time, so tests that stub through the
+  require cache still work.
+- **Policy stays in the loop:** permissions, approval tiers, budgets, the
+  duplicate-call guard, trust wrapping and compaction. A store can say an
+  agent holds a tool; it can't make an `external` call skip approval.
+- **`createRuntime({ agents, store, inference, tools, events })`**
+  (`runtime/index.js`) returns `{ run, resume, within, store, events }`.
+  - The defaults: an in-memory store (`memoryStore.js`, with the same row
+    shapes as Postgres, so budgets and resume-from-transcript work), an event
+    sink that only records, FinChat's tool catalogue, and FinChat's provider
+    router for inference.
+  - `createToolProvider({ implementations, only })` swaps in your own tools.
+  - Grants follow the rule migration 067 seeded with (`toolScope`).
+- **`bin/finchat-agent.js`** (`npm run agent -- run --agent nova "…"`, or the
+  `finchat-agent` bin):
+  - progress goes to stderr and the answer to stdout; `--json` prints one
+    object;
+  - exit codes: 3 when waiting for approval (with the `--approve <tool>` that
+    allows it), 1 when inference failed, 2 for usage errors;
+  - the database URL is poisoned before dotenv runs, the database and Redis
+    modules refuse any use, and host tools are off.
+  - Tools that read a user's FinChat data find no database and report an
+    error.
+- **The eval harness runs on `createRuntime`**, the interfaces' first
+  consumer.
+  - The database, ExecutionManager, memory, reflection, EventBus, agent
+    registry and inference stubs are gone. What stays: a database/Redis guard
+    for FinChat's own tool modules in `--live` runs, and the wrapper that
+    records every tool attempt, refused ones included.
+  - Its store has the cache and rate limit off (`cache: false`). Before, the
+    always-miss Redis stub did that silently, and a cached result from one
+    task would otherwise answer the next task's fixtures.
+- Tests:
+  - `test/runtime.test.js` replaces every infrastructure module with one that
+    throws on use, then runs a full turn, a refusal, an approval with resume,
+    and two runtimes side by side.
+  - `test/finchat-agent-cli.test.js` covers the CLI the same way.
+  - 1116 tests pass.
+
+Not done:
+- **Not published as a package.** It still lives in `legacy_prototype/backend`
+  and loads FinChat modules by relative path. Splitting it into its own
+  package is worth doing only once someone outside FinChat wants it (open
+  decision 5).
+- **FinChat's tools are not split out.** The default tool provider is the
+  whole registry. A tool that reads a user's data needs FinChat's database
+  whatever the store is.
+- **Memory has no portable form.** The in-memory store remembers nothing
+  between runs. A real store for long-term memory would mean writing one
+  against `memory.retrieve`, `note` and `reflect`.
+- **No live CLI run.** This container has no provider keys. The CLI ran end to
+  end and exited 1 with "no provider configured", which is the expected
+  failure.
+
 ---
 
 ## 4. Safety
@@ -726,4 +801,5 @@ in either order.
    "propose patch as PR" tool through the GitHub API instead. A real sandbox (a
    container per execution) needs infrastructure Render's free tier doesn't have.
 5. **Platform or product (Phase 7)?** Decide after Phase 6. Phases 0–5 pay off
-   either way.
+   either way. The interfaces and the CLI are built and cost the app nothing;
+   publishing a separate package is still open.

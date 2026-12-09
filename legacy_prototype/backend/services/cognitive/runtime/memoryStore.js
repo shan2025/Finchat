@@ -12,9 +12,11 @@
  * @param {Function} [opts.grants]       (agentId, toolName) → boolean. Defaults to "no grants":
  *                                       createRuntime() supplies the registry rule.
  * @param {object}   [opts.userPolicies] userId → tool_risk_policy as the users table would hold it
+ * @param {boolean}  [opts.cache]        false: nothing is cached and no rate limit applies — for
+ *                                       evals, where each task brings its own tool fixtures
  * @param {Function} [opts.now]          clock, for tests
  */
-function createMemoryStore({ agents = [], grants = null, userPolicies = {}, now = () => Date.now() } = {}) {
+function createMemoryStore({ agents = [], grants = null, userPolicies = {}, cache: caching = true, now = () => Date.now() } = {}) {
   const rows = new Map();          // execution_id → executions row
   const messages = new Map();      // execution_id → [execution_messages rows]
   const logs = [];                 // execution_logs rows
@@ -154,7 +156,11 @@ function createMemoryStore({ agents = [], grants = null, userPolicies = {}, now 
     }
   };
 
-  const cache = {
+  const cache = caching === false ? {
+    async get() { return null; },
+    async set() {},
+    async rateLimit() { return { allowed: true, remaining: Infinity }; }
+  } : {
     async get(key) {
       const hit = cacheMap.get(key);
       if (!hit) return null;
