@@ -88,9 +88,18 @@ function genId(prefix = 'tc') {
  * A NEW tool is therefore refused to every agent until a migration grants it.
  * test/tool-grants.test.js fails when a registered tool has no grant anywhere.
  */
-async function checkPermission(agentId, toolName) {
+const mcpRegistry = () => require('../mcp/registry');
+
+async function checkPermission(agentId, toolName, userId = null) {
   // A call with no agent identity carries no grant to check.
   if (!agentId) return false;
+
+  // A user's own MCP server (mcp__u_<label>__*) is granted by its owner, not by
+  // tool_permissions: the tool must belong to the user whose run this is, and
+  // the owner must have listed the agent. Nobody else's run can reach it.
+  if (isMcpName(toolName) && mcpRegistry().isUserTool(toolName)) {
+    return Boolean(userId) && mcpRegistry().userToolAllowed(toolName, agentId, userId);
+  }
 
   // Advanced system tools are granted per agent — the admin holds all of them,
   // the diagnostician holds the read-only pair (and the writing ones only where
@@ -175,7 +184,7 @@ async function checkRateLimit(toolName, limitPerMinute) {
  * @returns {Promise<{ output: any, cached: boolean, durationMs: number, callId: string }>}
  */
 async function executeTool({ executionId, agentId, toolName, input, allowWeb = true, approvedTools = [], context = {}, validate = false }) {
-  const meta = getToolMeta(toolName);
+  const meta = getToolMeta(toolName, context.userId);
   if (!meta) {
     throw new Error(`Unknown tool: "${toolName}". Available tools: ${Object.keys(TOOL_IMPLEMENTATIONS).join(', ')}`);
   }
@@ -199,7 +208,7 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
   // actually recover from mid-plan. It also stops the app from ever showing an
   // approval card for unsandboxed host shell access to an agent that is not
   // allowed to use it — a prompt no one should be trained to click through.
-  const permitted = await checkPermission(agentId, toolName);
+  const permitted = await checkPermission(agentId, toolName, context.userId);
   if (!permitted) {
     throw new Error(`Agent "${agentId}" does not have permission to use tool "${toolName}"`);
   }
@@ -207,7 +216,7 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
   // A delegated run (DelegateTool) holds only what its parent holds too: every
   // agent above it must also be granted the tool. And it cannot delegate again.
   for (const ceiling of context.ceilingAgents || []) {
-    if (!(await checkPermission(ceiling, toolName))) {
+    if (!(await checkPermission(ceiling, toolName, context.userId))) {
       throw new Error(`Tool "${toolName}" is not available to a task delegated by "${ceiling}"`);
     }
   }
@@ -253,7 +262,7 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
 
   // MCP tools run through the same pipeline; only the last step differs.
   const impl = TOOL_IMPLEMENTATIONS[toolName] || (isMcpName(toolName)
-    ? { execute: (toolInput) => require('../mcp/registry').call(toolName, toolInput) }
+    ? { execute: (toolInput) => mcpRegistry().call(toolName, toolInput, context.userId) }
     : null);
   if (!impl || typeof impl.execute !== 'function') {
     throw new Error(`Tool "${toolName}" is registered but has no execute() implementation`);
@@ -282,7 +291,10 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
   }
 
   // 3. Rate limit
-  const rateCheck = await checkRateLimit(toolName, meta.rateLimitPerMinute);
+  // A user server's limit is its owner's alone: two users' "notion" servers
+  // share a tool name, not a budget.
+  const rateKey = meta.mcp && meta.mcp.owner ? `${toolName}:${meta.mcp.owner}` : toolName;
+  const rateCheck = await checkRateLimit(rateKey, meta.rateLimitPerMinute);
   if (!rateCheck.allowed) {
     throw new Error(`Rate limit exceeded for tool "${toolName}". Try again in a few seconds.`);
   }

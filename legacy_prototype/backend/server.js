@@ -247,6 +247,7 @@ app.use('/api/messages', require('./routes/messages'));
 app.use('/api/ai-chat', require('./routes/aiChat'));
 app.use('/api/tokens', require('./routes/tokens'));
 app.use('/api/admin/mcp', require('./routes/mcp'));
+app.use('/api/mcp', require('./routes/mcpUser'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/executions', require('./routes/executions'));
 app.use('/api/agents', require('./routes/agents'));

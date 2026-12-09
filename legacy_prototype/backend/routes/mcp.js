@@ -1,7 +1,7 @@
 // routes/mcp.js — operator configuration of remote MCP servers (Sprint AD, Phase 5).
 //
-// Admin only. Per-user servers come later: they need per-user OAuth and a
-// review of every server's tools (docs/SPRINT_AD_HARNESS.md, open decision 3).
+// Admin only. A user's own servers are routes/mcpUser.js (off unless the
+// operator sets MCP_USER_SERVERS_ENABLED=true).
 //
 //   GET    /api/admin/mcp/servers              every server, without its token
 //   PUT    /api/admin/mcp/servers/:id          create or update, then list its tools live

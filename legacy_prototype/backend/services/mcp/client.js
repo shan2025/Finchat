@@ -157,13 +157,16 @@ async function connect(server) {
   return client;
 }
 
+// A user server's `key` names owner and server; the operator's is its id.
+const cacheId = (server) => server.key || server.id;
+
 async function clientFor(server) {
   const key = `${server.url}|${JSON.stringify(server.headers || {})}`;
-  const cached = clients.get(server.id);
+  const cached = clients.get(cacheId(server));
   if (cached && cached.key === key) return cached.client;
   if (cached) await cached.client.close().catch(() => {});
   const client = await connect(server);
-  clients.set(server.id, { client, key });
+  clients.set(cacheId(server), { client, key });
   return client;
 }
 
@@ -183,7 +186,7 @@ async function withClient(server, fn, { retry = false } = {}) {
   try {
     return await fn(await clientFor(server));
   } catch (err) {
-    await drop(server.id);
+    await drop(cacheId(server));
     if (!retry) throw err;
     return fn(await clientFor(server));
   }

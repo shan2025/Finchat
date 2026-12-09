@@ -16,6 +16,7 @@
 // Metadata is held in memory and is fixed between refreshes, so a run's prompt
 // does not change under it. A refresh happens at boot (from the last saved tool
 // list, then live) and when the operator saves a server.
+const { AsyncLocalStorage } = require('node:async_hooks');
 const names = require('./names');
 
 const TRUST_LEVELS = new Set(['web', 'provider', 'account']);
@@ -26,6 +27,20 @@ const MAX_RESULT_CHARS = 12000;
 
 let servers = new Map(); // serverId -> { config, tools: [meta] }
 let byName = new Map();  // toolName -> meta
+
+// Servers users added for themselves (userServers.js). Keyed by owner: a user
+// server's tools are visible only while that user's run is the current one.
+// The current user travels with the run (runAsUser, called by CognitiveCore),
+// so prompt builders that know nothing of users — listTools, toolScope, the
+// planner — still see the right set. With no current user, nobody's are
+// visible. ToolManager does not rely on this: it passes the caller's userId and
+// checks ownership itself.
+let users = new Map();   // userId -> { servers: Map(serverId -> { config, tools }), byName: Map }
+const userContext = new AsyncLocalStorage();
+
+function runAsUser(userId, fn) { return userContext.run({ userId: userId ? String(userId) : null }, fn); }
+function currentUserId() { const s = userContext.getStore(); return s ? s.userId : null; }
+function userEntry(userId) { return userId ? users.get(String(userId)) || null : null; }
 
 function cleanDescription(serverId, text) {
   const flat = String(text || '')
@@ -60,19 +75,16 @@ function metaFor(config, tool) {
     inputSchema: cleanSchema(tool.inputSchema),
     cacheTTLSeconds: 0,
     rateLimitPerMinute: Number(config.rateLimitPerMinute) > 0 ? Number(config.rateLimitPerMinute) : 30,
-    mcp: { server: config.id, tool: tool.name }
+    mcp: { server: config.id, tool: tool.name, ...(config.owner ? { owner: String(config.owner) } : {}) }
   };
 }
 
-/**
- * Replace the registry's contents. `entries` is [{ config, tools }] where tools
- * is the server's own tool list. Disabled servers contribute nothing.
- */
-function install(entries) {
+function build(entries) {
   const nextServers = new Map();
   const nextByName = new Map();
   for (const { config, tools } of entries || []) {
-    if (!config || !config.enabled || !names.SERVER_ID_RE.test(config.id)) continue;
+    if (!config || !config.enabled) continue;
+    if (!(config.owner ? /^u_[a-z][a-z0-9]{1,23}$/.test(config.id) : names.SERVER_ID_RE.test(config.id))) continue;
     const allow = Array.isArray(config.toolAllowlist) && config.toolAllowlist.length ? new Set(config.toolAllowlist) : null;
     const metas = [];
     for (const tool of tools || []) {
@@ -88,22 +100,83 @@ function install(entries) {
     }
     nextServers.set(config.id, { config, tools: metas });
   }
-  servers = nextServers;
-  byName = nextByName;
+  return { servers: nextServers, byName: nextByName };
 }
 
-function getMeta(toolName) { return byName.get(toolName) || null; }
-function allMetas() { return [...byName.values()]; }
+/**
+ * Replace the operator servers. `entries` is [{ config, tools }] where tools
+ * is the server's own tool list. Disabled servers contribute nothing.
+ */
+function install(entries) {
+  const built = build((entries || []).filter(e => e && e.config && !e.config.owner));
+  servers = built.servers;
+  byName = built.byName;
+}
+
+/** Replace one user's servers (entries' configs carry owner = userId). */
+function installUser(userId, entries) {
+  const key = String(userId);
+  const own = (entries || []).filter(e => e && e.config && String(e.config.owner) === key);
+  const built = build(own);
+  if (built.servers.size) users.set(key, built); else users.delete(key);
+}
+
+/** Replace every user's servers at once (boot). */
+function installAllUsers(entries) {
+  const byOwner = new Map();
+  for (const e of entries || []) {
+    if (!e || !e.config || !e.config.owner) continue;
+    const k = String(e.config.owner);
+    if (!byOwner.has(k)) byOwner.set(k, []);
+    byOwner.get(k).push(e);
+  }
+  users = new Map();
+  for (const [k, list] of byOwner) installUser(k, list);
+}
+
+/** Metadata for a tool name: the operator's, or the given user's own. */
+function getMeta(toolName, userId = currentUserId()) {
+  const op = byName.get(toolName);
+  if (op) return op;
+  const u = userEntry(userId);
+  return (u && u.byName.get(toolName)) || null;
+}
+function allMetas(userId = currentUserId()) {
+  const u = userEntry(userId);
+  return [...byName.values(), ...(u ? u.byName.values() : [])];
+}
+
+function listed(config, agentId) {
+  const id = String(agentId || '').toLowerCase();
+  const agents = (config.agents || []).map(a => String(a).toLowerCase());
+  return agents.includes('*') || agents.includes(id);
+}
 
 /** The MCP tool names an agent may be offered: servers that list it (or "*"). */
-function namesFor(agentId) {
-  const id = String(agentId || '').toLowerCase();
+function namesFor(agentId, userId = currentUserId()) {
   const out = [];
-  for (const { config, tools } of servers.values()) {
-    const agents = (config.agents || []).map(a => String(a).toLowerCase());
-    if (agents.includes('*') || agents.includes(id)) out.push(...tools.map(t => t.name));
-  }
+  for (const { config, tools } of servers.values()) if (listed(config, agentId)) out.push(...tools.map(t => t.name));
+  const u = userEntry(userId);
+  if (u) for (const { config, tools } of u.servers.values()) if (listed(config, agentId)) out.push(...tools.map(t => t.name));
   return out;
+}
+
+/**
+ * Whether agentId may use a USER server's tool in userId's run: the tool must
+ * belong to that user and the user must have listed the agent. Operator tools
+ * are not decided here (tool_permissions are).
+ */
+function userToolAllowed(toolName, agentId, userId) {
+  const u = userEntry(userId);
+  const meta = u && u.byName.get(toolName);
+  if (!meta || !meta.mcp || meta.mcp.owner !== String(userId)) return false;
+  const entry = u.servers.get(meta.mcp.server);
+  return Boolean(entry && listed(entry.config, agentId));
+}
+
+function isUserTool(toolName) {
+  const server = names.serverOf(toolName);
+  return Boolean(server && server.startsWith('u_'));
 }
 
 function parseArgs(input) {
@@ -138,10 +211,13 @@ function normaliseResult(res) {
 }
 
 /** The implementation ToolManager calls for an MCP tool. */
-async function call(toolName, input) {
-  const meta = getMeta(toolName);
+async function call(toolName, input, userId = currentUserId()) {
+  const meta = getMeta(toolName, userId);
   if (!meta) throw new Error(`MCP tool "${toolName}" is not available`);
-  const entry = servers.get(meta.mcp.server);
+  const entry = meta.mcp.owner
+    ? (userEntry(meta.mcp.owner) || { servers: new Map() }).servers.get(meta.mcp.server)
+    : servers.get(meta.mcp.server);
+  if (!entry) throw new Error(`MCP tool "${toolName}" is not available`);
   const { callTool } = require('./client');
   const res = await callTool(entry.config, meta.mcp.tool, parseArgs(input));
   return normaliseResult(res);
@@ -175,15 +251,51 @@ async function refresh({ discover = true } = {}) {
   return allMetas().map(m => m.name);
 }
 
+/**
+ * Reload one user's servers; with discover, list each enabled one's tools live
+ * (after the user saves or asks for a refresh).
+ */
+async function refreshUser(userId, { discover = true, only = null } = {}) {
+  const store = require('./userServers');
+  const configs = await store.loadForUser(userId);
+  const entries = [];
+  for (const config of configs) {
+    let tools = config.toolsCache || [];
+    if (discover && config.enabled && (!only || only === config.label)) {
+      try {
+        const { listTools } = require('./client');
+        tools = await listTools(config);
+        await store.saveDiscovery(userId, config.label, { tools, error: null });
+        config.lastError = null;
+      } catch (err) {
+        await store.saveDiscovery(userId, config.label, { tools: null, error: err.message });
+        config.lastError = err.message;
+      }
+    }
+    config.toolsCache = tools;
+    entries.push({ config, tools });
+  }
+  // Users' servers exist only while the operator allows them.
+  installUser(userId, store.enabled() ? entries : []);
+  return configs;
+}
+
 /** Boot: saved lists at once, live lists in the background. Never throws. */
 function init() {
   refresh({ discover: false })
     .then(() => refresh({ discover: true }))
     .catch(err => console.warn(`mcp: startup refresh failed: ${err.message}`));
+  const store = require('./userServers');
+  if (store.enabled()) {
+    store.loadAllEnabled()
+      .then(configs => installAllUsers(configs.map(config => ({ config, tools: config.toolsCache || [] }))))
+      .catch(err => console.warn(`mcp: loading user servers failed: ${err.message}`));
+  }
 }
 
 module.exports = {
-  install, getMeta, allMetas, namesFor, call, refresh, init,
+  install, installUser, installAllUsers, getMeta, allMetas, namesFor, call, refresh, refreshUser, init,
+  runAsUser, currentUserId, userToolAllowed, isUserTool,
   cleanDescription, cleanSchema, normaliseResult, parseArgs, metaFor,
   TRUST_LEVELS, RISK_LEVELS
 };

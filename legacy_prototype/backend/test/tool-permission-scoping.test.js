@@ -86,7 +86,7 @@ describe('permission is checked before approval is requested', () => {
     path.join(__dirname, '..', 'services', 'cognitive', 'ToolManager.js'), 'utf8');
 
   test('checkPermission is called before ApprovalRequiredError can be thrown', () => {
-    const permissionAt = src.indexOf('await checkPermission(agentId, toolName)');
+    const permissionAt = src.indexOf('await checkPermission(agentId, toolName, context.userId)');
     const approvalAt = src.indexOf('throw new ApprovalRequiredError(toolName, input');
 
     assert.ok(permissionAt !== -1, 'executeTool must still check permission');
@@ -101,7 +101,7 @@ describe('permission is checked before approval is requested', () => {
     const start = src.indexOf('async function executeTool(');
     assert.ok(start !== -1, 'executeTool must exist');
     const body = src.slice(start);
-    assert.ok(body.includes('await checkPermission(agentId, toolName)'),
+    assert.ok(body.includes('await checkPermission(agentId, toolName, context.userId)'),
       'the permission check must live inside executeTool');
     assert.ok(body.includes('throw new ApprovalRequiredError(toolName, input'),
       'the approval gate must live inside executeTool');

@@ -246,6 +246,27 @@ test.describe('calls go through ToolManager', () => {
     assert.equal(out.output.error, 'upstream exploded');
   });
 
+  test("a user's own server: owner and listed agent only, never through tool_permissions", async () => {
+    const own = { id: 'u_mine', key: 'user:u1:mine', owner: 'u1', label: 'mine', url: config.url, headers: {}, enabled: true, trust: 'web', risk: 'external', agents: ['nova'] };
+    registry.installUser('u1', [{ config: own, tools: await client.listTools(own) }]);
+    // A wildcard row naming the user server must not matter: those rows are the operator's.
+    grants.set('aurelius:mcp__u_mine__*', 1);
+    try {
+      const call = (over) => run({ agentId: 'nova', toolName: 'mcp__u_mine__lookup', ...over });
+      await assert.rejects(call(), (err) => err.name === 'ApprovalRequiredError' && err.risk === 'external');
+      const ok = await call({ approvedTools: ['mcp__u_mine__lookup'] });
+      assert.equal(ok.output.text, 'result for tesla');
+      await assert.rejects(call({ agentId: 'aurelius', approvedTools: ['mcp__u_mine__lookup'] }), /does not have permission/);
+      await assert.rejects(call({ context: { userId: 'u2' }, approvedTools: ['mcp__u_mine__lookup'] }), /Unknown tool/);
+      // Inside u2's run context too: the caller's userId decides, not the ambient one.
+      await registry.runAsUser('u1', () =>
+        assert.rejects(call({ context: { userId: 'u2' }, approvedTools: ['mcp__u_mine__lookup'] }), /Unknown tool/));
+      assert.equal(calls, 1);
+    } finally {
+      registry.installUser('u1', []);
+    }
+  });
+
   test('an operator who sets risk "read" lets it run unasked', async () => {
     registry.install([{ config: { ...config, risk: 'read' }, tools: await client.listTools(config) }]);
     try {
@@ -253,6 +274,65 @@ test.describe('calls go through ToolManager', () => {
       assert.equal(out.output.text, 'result for tesla');
     } finally {
       registry.install([{ config, tools: await client.listTools(config) }]);
+    }
+  });
+});
+
+// ── A user's own servers ─────────────────────────────────────────────────────
+test.describe("a user's own servers", () => {
+  const userConfig = () => ({
+    id: 'u_mine', key: 'user:u1:mine', owner: 'u1', label: 'mine', url: config.url, headers: {},
+    enabled: true, trust: 'web', risk: 'external', agents: ['nova']
+  });
+  test.before(async () => { registry.installUser('u1', [{ config: userConfig(), tools: await client.listTools(userConfig()) }]); });
+  test.after(() => registry.installUser('u1', []));
+
+  test('its tools exist only for their owner', () => {
+    assert.ok(getToolMeta('mcp__u_mine__lookup', 'u1'));
+    assert.equal(getToolMeta('mcp__u_mine__lookup', 'u2'), null, 'another user cannot see it');
+    assert.equal(getToolMeta('mcp__u_mine__lookup'), null, 'outside any run, nobody can');
+    assert.equal(getToolMeta('mcp__u_mine__lookup', 'u1').trust, 'web');
+  });
+
+  test("inside the owner's run, only the agents they listed are offered it", () => {
+    registry.runAsUser('u1', () => {
+      assert.ok(toolScope('nova', ['paper']).has('mcp__u_mine__lookup'));
+      assert.ok(!toolScope('aurelius', ['stocks']).has('mcp__u_mine__lookup'));
+      assert.ok(listTools({ agentId: 'nova', agentTools: ['paper'] }).some(t => t.name === 'mcp__u_mine__lookup'));
+    });
+    registry.runAsUser('u2', () => {
+      assert.ok(!toolScope('nova', ['paper']).has('mcp__u_mine__lookup'));
+      assert.ok(!listTools({ agentId: 'nova', agentTools: ['paper'] }).some(t => t.name === 'mcp__u_mine__lookup'));
+    });
+  });
+
+  test('the run context follows async work', async () => {
+    await registry.runAsUser('u1', async () => {
+      await new Promise(r => setTimeout(r, 5));
+      assert.equal(registry.currentUserId(), 'u1');
+    });
+    assert.equal(registry.currentUserId(), null);
+  });
+
+  test('users cannot pick a tier above "external", trust, or an operator-style id', () => {
+    const { validate } = require('../services/mcp/userServers');
+    const base = { label: 'mine', url: 'https://mcp.example.com/mcp' };
+    assert.equal(validate(base).risk, 'external');
+    assert.equal(validate({ ...base, risk: 'read' }).risk, 'read');
+    for (const risk of ['money', 'write_own', 'host']) assert.throws(() => validate({ ...base, risk }), /risk must be/);
+    assert.throws(() => validate({ ...base, label: 'u_x' }), /name must be/);
+    assert.equal(validate({ ...base, trust: 'system' }).trust, undefined, 'trust is not the user\'s to set');
+  });
+
+  test('saving is refused unless the operator turned personal servers on', async () => {
+    const store = require('../services/mcp/userServers');
+    const prev = process.env.MCP_USER_SERVERS_ENABLED;
+    delete process.env.MCP_USER_SERVERS_ENABLED;
+    try {
+      assert.equal(store.enabled(), false);
+      await assert.rejects(store.saveForUser('u1', { label: 'mine', url: 'https://mcp.example.com/mcp' }), /not enabled/);
+    } finally {
+      if (prev === undefined) delete process.env.MCP_USER_SERVERS_ENABLED; else process.env.MCP_USER_SERVERS_ENABLED = prev;
     }
   });
 });

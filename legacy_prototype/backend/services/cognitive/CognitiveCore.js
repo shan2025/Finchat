@@ -188,7 +188,10 @@ async function logPhase(executionId, phase, stepNumber, content, startedAt) {
 // Public entry: every run gets its own stall ledger, so provider backoff time is
 // discounted from the runtime ceiling rather than charged to the goal.
 async function run(args) {
-  return runWithStallClock(() => _runWithinStallClock(args));
+  // The user's own MCP servers are visible to everything this run builds
+  // (prompt, planner, native tool list) and to nobody else's run.
+  return require('../mcp/registry').runAsUser(args && args.userId, () =>
+    runWithStallClock(() => _runWithinStallClock(args)));
 }
 
 async function _runWithinStallClock({

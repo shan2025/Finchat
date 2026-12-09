@@ -943,9 +943,11 @@ const TOOLS = {
 /**
  * Get metadata for a registered tool by name.
  */
-function getToolMeta(toolName) {
+function getToolMeta(toolName, userId) {
   if (TOOLS[toolName]) return TOOLS[toolName];
-  return isMcpName(toolName) ? mcpRegistry.getMeta(toolName) : null;
+  // userId: whose own MCP servers count (ToolManager passes the caller's).
+  // Left out, the run's current user does (services/mcp/registry runAsUser).
+  return isMcpName(toolName) ? mcpRegistry.getMeta(toolName, userId == null ? undefined : userId) : null;
 }
 
 // ── Trust level of what a tool returns ───────────────────────────
