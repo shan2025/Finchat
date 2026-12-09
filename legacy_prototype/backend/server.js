@@ -246,6 +246,7 @@ app.use('/api/auth', require('./routes/auth'));
 app.use('/api/messages', require('./routes/messages'));
 app.use('/api/ai-chat', require('./routes/aiChat'));
 app.use('/api/tokens', require('./routes/tokens'));
+app.use('/api/admin/mcp', require('./routes/mcp'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/executions', require('./routes/executions'));
 app.use('/api/agents', require('./routes/agents'));
@@ -470,6 +471,10 @@ const PORT = process.env.PORT || 3000;
 server.listen(PORT, async () => {
   // Init DB on startup
   getDB();
+
+  // Operator-configured MCP servers' tools (Sprint AD, Phase 5): the saved
+  // tool lists at once, live lists in the background. Never throws.
+  require('./services/mcp/registry').init();
 
   // Ensure avatar_url column exists in users table
   try {

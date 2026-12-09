@@ -1,6 +1,12 @@
 // services/cognitive/ToolRegistry.js — Static metadata registry for all available tools
 // No execution logic here — just name/description/schema for ContextBuilder and ToolManager
 
+// Remote MCP servers' tools (Sprint AD, Phase 5) live in services/mcp/registry,
+// which never requires this module. getToolMeta, toolScope, listTools and
+// toolTrust consult it for names starting "mcp__".
+const mcpRegistry = require('../mcp/registry');
+const { isMcpName } = require('../mcp/names');
+
 const TOOLS = {
   search: {
     name: 'search',
@@ -938,7 +944,8 @@ const TOOLS = {
  * Get metadata for a registered tool by name.
  */
 function getToolMeta(toolName) {
-  return TOOLS[toolName] || null;
+  if (TOOLS[toolName]) return TOOLS[toolName];
+  return isMcpName(toolName) ? mcpRegistry.getMeta(toolName) : null;
 }
 
 // ── Trust level of what a tool returns ───────────────────────────
@@ -982,6 +989,12 @@ const TOOL_TRUST = {
 /** @returns {'web'|'provider'|'account'|'system'} */
 function toolTrust(toolName) {
   if (TOOL_TRUST[toolName]) return TOOL_TRUST[toolName];
+  // An MCP tool carries the trust the operator configured (default "web").
+  // Any MCP-shaped name without a live entry is treated as the least trusted.
+  if (isMcpName(toolName)) {
+    const m = mcpRegistry.getMeta(toolName);
+    return (m && m.trust) || 'web';
+  }
   const meta = TOOLS[toolName];
   return meta && meta.web ? 'web' : 'account';
 }
@@ -1131,7 +1144,7 @@ function listTools({ allowWeb = true, agentId = null, agentTools = null } = {}) 
   // offered at all to an agent with no skills.
   const { skillsFor, catalogue } = require('./skills');
   const skills = scope.has('use_skill') ? skillsFor(agentId, scope) : [];
-  return Object.values(TOOLS)
+  return [...Object.values(TOOLS), ...mcpRegistry.allMetas()]
     .filter(t => allowWeb || !t.web)
     .filter(t => scope.has(t.name))
     .filter(t => t.name !== 'use_skill' || skills.length > 0)
@@ -1154,6 +1167,11 @@ function listTools({ allowWeb = true, agentId = null, agentTools = null } = {}) 
  * the authority, and a missing row is a denial.
  */
 function toolScope(agentId = null, agentTools = null) {
+  // A Set is an exact, already-decided scope — a delegated run's intersection
+  // with its parent (CognitiveCore). It is not widened by any rule below.
+  if (agentTools instanceof Set) {
+    return new Set([...agentTools].filter(n => TOOLS[n] || mcpRegistry.getMeta(n)));
+  }
   const isAdmin = agentId === ADMIN_AGENT_ID;
   // The orchestrator is exempt: it is the fallback for every goal no specialist
   // matched, so it must be able to reach anything. Its own row lists only
@@ -1169,10 +1187,14 @@ function toolScope(agentId = null, agentTools = null) {
   // own tools like every other specialist.
   const systemTools = systemToolsFor(agentId);
 
-  return new Set(Object.keys(TOOLS)
+  const own = Object.keys(TOOLS)
     .filter(name => !ADVANCED_SYSTEM_TOOLS.has(name) || systemTools.has(name))
     .filter(name => !OPT_IN_TOOLS.has(name) || isAdmin || (scoped && scoped.has(name)))
-    .filter(name => !scoped || scoped.has(name)));
+    .filter(name => !scoped || scoped.has(name));
+  // MCP tools are granted per server by the operator (mcp_servers.agents), not
+  // by the agent's domain list, so they sit outside the scoping above. The
+  // admin gets only the servers that list it, like everyone else.
+  return new Set([...own, ...mcpRegistry.namesFor(agentId)]);
 }
 
 /**

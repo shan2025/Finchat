@@ -7,6 +7,7 @@ const {
 } = require('./ToolRegistry');
 const { checkInput } = require('./schemaCheck');
 const toolPolicy = require('./toolPolicy');
+const { isMcpName, serverOf, wildcardFor } = require('../mcp/names');
 
 // Tool implementation map — maps tool names to their execute() functions
 const TOOL_IMPLEMENTATIONS = {
@@ -102,10 +103,18 @@ async function checkPermission(agentId, toolName) {
   }
 
   try {
-    const res = await query(
-      'SELECT allowed FROM tool_permissions WHERE agent_id = $1 AND tool_name = $2',
-      [agentId, toolName]
-    );
+    // An MCP tool is granted per server with a wildcard row (mcp__<server>__*,
+    // written when the operator saves the server). A row for the exact tool
+    // name wins over it, so one tool can be withheld by hand.
+    const server = isMcpName(toolName) ? serverOf(toolName) : null;
+    const res = server
+      ? await query(
+        `SELECT allowed FROM tool_permissions WHERE agent_id = $1 AND tool_name IN ($2, $3)
+          ORDER BY (tool_name = $2) DESC LIMIT 1`,
+        [agentId, toolName, wildcardFor(server)])
+      : await query(
+        'SELECT allowed FROM tool_permissions WHERE agent_id = $1 AND tool_name = $2',
+        [agentId, toolName]);
     if (res.rows.length === 0) return false;
     return Number(res.rows[0].allowed) === 1;
   } catch (err) {
@@ -242,7 +251,10 @@ async function executeTool({ executionId, agentId, toolName, input, allowWeb = t
     }
   }
 
-  const impl = TOOL_IMPLEMENTATIONS[toolName];
+  // MCP tools run through the same pipeline; only the last step differs.
+  const impl = TOOL_IMPLEMENTATIONS[toolName] || (isMcpName(toolName)
+    ? { execute: (toolInput) => require('../mcp/registry').call(toolName, toolInput) }
+    : null);
   if (!impl || typeof impl.execute !== 'function') {
     throw new Error(`Tool "${toolName}" is registered but has no execute() implementation`);
   }

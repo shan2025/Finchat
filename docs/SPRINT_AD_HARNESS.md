@@ -1,6 +1,6 @@
 # Sprint AD — Harness-grade agent runtime
 
-**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction). Phase 3 built (approved runs continue the same execution). Both need migration 066 on production. Phase 4 built (permissions fail closed, risk tiers); needs migrations 067 and 068 on production, applied together with the code. Phases 5–7 planned
+**Status:** Phase 0 built (2026-11-27). Phase 1 built and opt-in; both items blocking it as a default are done (Rasha's resume check, cached tokens discounted in budgets). Native and JSON now score 48/49 each. Phase 2 built (transcript + compaction). Phase 3 built (approved runs continue the same execution). Both need migration 066 on production. Phase 4 built (permissions fail closed, risk tiers); needs migrations 067 and 068 on production, applied together with the code. Phase 5 built (hooks, `delegate`, authored skills, MCP client); needs migrations 069–071 on production, with the code. Phases 6–7 planned
 **Written:** 2026-11-27, against `d7876b8`
 
 ---
@@ -515,6 +515,87 @@ parent and child tool permissions, which closes the escalation path behind P0-5.
 `description`, `agents`, `tools`). The catalogue lists only names and
 descriptions. A `use_skill` tool returns the body when the agent picks one.
 These complement the learned `SkillRecipes`; they don't replace them.
+
+**Built (2026-12-09).**
+- **Hooks.** `services/cognitive/hooks.js`: `registerHook` (returns an
+  unregister function), `beforeTool`, `afterTool`, `beforeRespond`,
+  `onComplete`.
+  - In `beforeTool` the first deny wins, and a hook that throws denies the
+    call (`hook_error:<name>`). The other three hook types swallow errors.
+  - Built-ins, in order: `duplicate-call-guard` (in-turn calls only),
+    `brainstream-tool-pulses`, `execution-log` and `sentinel-audit`. The last
+    is Sentinel's post-check, moved out of `PlatoOrchestrator`; its
+    `auditTraceHash` comes back through `onComplete`.
+  - All three of CognitiveCore's tool-call sites now go through one path:
+    `gateCall`, then `runAdmitted`. So do all three of its returns (`finish`).
+- **`delegate`.** `tools/DelegateTool.js`, granted to plato only (migration
+  069).
+  - Budget: the child gets half of the parent's remaining tokens and tool
+    calls, 2–6 iterations, and 80% of the remaining time. The call is refused
+    below 3000 tokens or 15 s.
+  - The child's tokens are charged to the parent. Depth limit 1.
+  - A child can't target itself, plato, sentinel or memory, and never parks
+    for approval.
+  - Its tool scope is an exact set: its own tools ∩ the parent's, minus
+    `delegate`.
+  - `ToolManager` also re-checks every ancestor's `tool_permissions` row on
+    each call (`ceilingAgents`).
+  - `parent_execution_id` already existed (migration 004), so 069 only adds
+    an index.
+- **Skills.** `backend/skills/*.md` (portfolio-review, job-hunt,
+  research-brief) and `services/cognitive/skills.js`.
+  - `use_skill` (granted to every agent, migration 070) is offered only to an
+    agent that has a skill. Its description carries the catalogue (name and
+    description); the body comes back only when the agent calls it.
+  - A skill whose tools the caller's scope lacks is not listed.
+- **MCP.** `services/mcp/` uses `@modelcontextprotocol/sdk` over Streamable
+  HTTP.
+  - `names.js` produces `mcp__<server>__<tool>`.
+  - `client.js`:
+    - In production a server must be public and https. Plain http is allowed
+      only for localhost in development.
+    - Tool calls are never retried; a call times out after 30 s.
+  - `registry.js`:
+    - Server descriptions are cleaned: `<>` and control characters stripped,
+      400 characters, labelled as the server's own words.
+    - Schemas are capped at 4000 characters. Results become text capped at
+      12000 characters; `isError` becomes `{error}`.
+    - Defaults: trust `web`, risk `external`, not cached, behind the WEB
+      toggle.
+  - `servers.js` and migration 071 (`mcp_servers`):
+    - The operator sets trust (web/provider/account) and risk
+      (read/write_own/external/money). Trust can't be `system` and risk can't
+      be `host`.
+    - The token is sealed with `secretBox` and never returned. A bare token
+      goes out as `Authorization: Bearer`.
+  - Grants are one wildcard row per agent, `mcp__<server>__*`, written when
+    the server is saved. An exact `tool_permissions` row for one tool
+    overrides it, so a single tool can be denied.
+  - Admin API: `GET/PUT/DELETE /api/admin/mcp/servers[/:id]` and
+    `POST …/:id/refresh`.
+    - Tools are discovered at boot and on refresh. The last good list is kept
+      in `tools_cache`, so a server that is down at boot keeps its tools.
+  - Only agents the server lists see its tools. A delegated child's exact
+    scope never picks them up.
+- **CI.** `npm ci` had failed on main since the TypeScript 7 peer bump
+  ("Missing: typescript@7.0.2 from lock file"). `backend/.npmrc` sets
+  `legacy-peer-deps=true`.
+- **Tests.** `hooks.test.js`, `delegate.test.js`, `skills.test.js` and
+  `mcp.test.js`. `mcp.test.js` runs a real MCP server in-process and checks
+  grants, approval, the WEB toggle, schema validation and server errors
+  through `ToolManager`. 1084 backend tests pass.
+
+Not done:
+- **No admin screen for MCP servers.** The API exists; the settings UI doesn't.
+- **No per-user servers.** Operator only, as planned.
+- **Every MCP call asks for approval** at the default `external` tier. An
+  operator who trusts a read-only server sets `risk: "read"`.
+- **DNS rebinding isn't handled.** The private-address check reads the URL's
+  hostname, not the address it resolves to at call time.
+- **`delegate` children don't stream** into the parent's BrainStream view.
+  They show up as their own execution.
+- **No eval re-run** (no provider keys here). Migrations 069–071 were applied,
+  rolled back and re-applied on a local Postgres only.
 
 ### Phase 6 — Ship and measure
 

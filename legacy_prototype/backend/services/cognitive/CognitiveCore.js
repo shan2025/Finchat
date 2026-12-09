@@ -261,11 +261,11 @@ async function _runWithinStallClock({
 
   // A delegated run is shown only the tools its parent also holds, and never
   // `delegate` (depth limit 1). ToolManager enforces the same at call time;
-  // this keeps the prompt from offering what would be refused. The list always
-  // keeps search and wikipedia, so it is never empty ("unconfigured").
+  // this keeps the prompt from offering what would be refused. Passed as a Set,
+  // which toolScope takes as exact: no domain, admin or MCP rule widens it.
   if (parent) {
     const ceiling = new Set(parent.toolScope || []);
-    agentTools = [...toolScope(agentName, agentTools)].filter(t => ceiling.has(t) && t !== 'delegate');
+    agentTools = new Set([...toolScope(agentName, agentTools)].filter(t => ceiling.has(t) && t !== 'delegate'));
   }
 
   // 1. Create execution record.

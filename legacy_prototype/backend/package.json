@@ -17,6 +17,7 @@
         "verify": "node scripts/verify-config.js"
     },
     "dependencies": {
+        "@modelcontextprotocol/sdk": "^1.32.2",
         "@solana/web3.js": "^1.98.4",
         "axios": "^1.13.5",
         "bcryptjs": "^2.4.3",
